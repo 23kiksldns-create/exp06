@@ -1,0 +1,256 @@
+name: EXP06 Test Matrix
+
+on:
+  workflow_dispatch:
+    inputs:
+      snapshot:
+        description: 'Snapshot release tag (e.g. snap-177382a)'
+        required: true
+        type: string
+      plan:
+        description: 'Plan name from qa/ci/PLANS.json (smoke, media, visual, safari, full, or single task)'
+        required: true
+        default: 'smoke'
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  PW_VERSION: '1.52.0'
+
+jobs:
+  plan:
+    name: Build Matrix (${{ inputs.plan }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      matrix: ${{ steps.parse.outputs.matrix }}
+      post_matrix: ${{ steps.parse.outputs.post_matrix }}
+      has_post: ${{ steps.parse.outputs.has_post }}
+      parallel_count: ${{ steps.parse.outputs.parallel_count }}
+      commit: ${{ steps.parse.outputs.commit }}
+    steps:
+      - name: Ensure zstd
+        run: |
+          if ! command -v zstd >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends zstd
+          fi
+
+      - name: Download snapshot manifest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p .snap
+          gh release download "${{ inputs.snapshot }}" --repo "${{ github.repository }}" --pattern "*.tar.zst" --dir .snap
+          tar --zstd -xf .snap/*.tar.zst qa/ci
+          rm -rf .snap
+
+      - name: Parse qa/ci/PLANS.json
+        id: parse
+        run: |
+          python3 - <<'EOF'
+          import json, os, sys
+          from pathlib import Path
+
+          plan_name = os.environ["PLAN_NAME"]
+          snapshot = os.environ["SNAPSHOT_TAG"]
+          plans_doc = json.loads(Path("qa/ci/PLANS.json").read_text(encoding="utf-8"))
+          plans = plans_doc.get("plans", plans_doc)
+          if plan_name not in plans:
+              print(f"ERROR: unknown plan '{plan_name}'. Available: {sorted(plans.keys())}", file=sys.stderr)
+              sys.exit(1)
+
+          plan = plans[plan_name]
+          def normalize(items):
+              out = []
+              for item in items:
+                  if isinstance(item, str):
+                      tid = item
+                      runner = "macos-latest" if tid == "safari" else "ubuntu-latest"
+                  else:
+                      tid = item["id"]
+                      runner = "macos-latest" if tid == "safari" else item.get("runner", "ubuntu-latest")
+                  out.append({"task": tid, "runner": runner})
+              return out
+
+          tasks = normalize(plan.get("tasks", []))
+          post_tasks = normalize(plan.get("post_tasks", []))
+
+          commit = snapshot[5:] if snapshot.startswith("snap-") else snapshot
+          snap_meta = Path("qa/ci/SNAPSHOT.json")
+          if snap_meta.is_file():
+              try:
+                  commit = json.loads(snap_meta.read_text(encoding="utf-8")).get("commit", commit)
+              except Exception:
+                  pass
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"matrix={json.dumps({'include': tasks}, separators=(',', ':'))}\n")
+              fh.write(f"post_matrix={json.dumps({'include': post_tasks}, separators=(',', ':'))}\n")
+              fh.write(f"has_post={'true' if post_tasks else 'false'}\n")
+              fh.write(f"parallel_count={len(tasks)}\n")
+              fh.write(f"commit={commit}\n")
+
+          print("Parallel tasks:", json.dumps(tasks))
+          print("Post tasks:", json.dumps(post_tasks))
+          EOF
+        env:
+          PLAN_NAME: ${{ inputs.plan }}
+          SNAPSHOT_TAG: ${{ inputs.snapshot }}
+
+  run:
+    name: Task · ${{ matrix.task }}
+    needs: plan
+    if: needs.plan.outputs.parallel_count != '0'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
+    steps:
+      - name: Ensure zstd & ffmpeg
+        run: |
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v zstd >/dev/null 2>&1; then
+              sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg zstd
+            fi
+          else
+            if ! command -v zstd >/dev/null 2>&1; then brew install zstd; fi
+            if ! command -v ffmpeg >/dev/null 2>&1; then brew install ffmpeg; fi
+          fi
+
+      - name: Download & unpack snapshot
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p .snap
+          gh release download "${{ inputs.snapshot }}" --repo "${{ github.repository }}" --pattern "*.tar.zst" --dir .snap
+          tar --zstd -xf .snap/*.tar.zst
+          rm -rf .snap
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Cache Python pip
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-exp06-v1
+
+      - name: Install Python deps
+        run: python3 -m pip install --quiet zstandard pillow numpy
+
+      - name: Cache Playwright package & browsers
+        id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            .ci-pw
+            ~/.cache/ms-playwright
+            ~/Library/Caches/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ env.PW_VERSION }}-v1
+
+      - name: Install Playwright & browsers (chromium, webkit)
+        run: |
+          mkdir -p .ci-pw
+          if [ ! -d ".ci-pw/node_modules/playwright" ]; then
+            npm --prefix .ci-pw init -y >/dev/null 2>&1 || true
+            npm --prefix .ci-pw install --no-audit --no-fund "playwright@${PW_VERSION}" "playwright-core@${PW_VERSION}"
+          fi
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            npx --prefix .ci-pw playwright install-deps chromium webkit
+          fi
+          npx --prefix .ci-pw playwright install chromium webkit
+          ln -sfn "${{ github.workspace }}/.ci-pw/node_modules" "${{ github.workspace }}/node_modules"
+
+      - name: Execute qa/ci/run.sh ${{ matrix.task }}
+        env:
+          NODE_PATH: ${{ github.workspace }}/.ci-pw/node_modules
+          CI_SNAPSHOT: ${{ inputs.snapshot }}
+          CI_PLAN: ${{ inputs.plan }}
+          CI_COMMIT: ${{ needs.plan.outputs.commit }}
+          CI_RUNNER: ${{ matrix.runner }}
+          CI_RUN_ID: ${{ github.run_id }}
+        run: bash qa/ci/run.sh "${{ matrix.task }}"
+
+      - name: Upload ci-results (${{ matrix.task }})
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-results-${{ matrix.task }}
+          path: ci-results/
+          retention-days: 7
+          if-no-files-found: warn
+
+  post:
+    name: Post · ${{ matrix.task }}
+    needs: [plan, run]
+    if: always() && needs.plan.outputs.has_post == 'true' && needs.plan.result == 'success'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.plan.outputs.post_matrix) }}
+    steps:
+      - name: Ensure zstd
+        run: |
+          if ! command -v zstd >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends zstd
+          fi
+
+      - name: Download & unpack snapshot
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p .snap
+          gh release download "${{ inputs.snapshot }}" --repo "${{ github.repository }}" --pattern "*.tar.zst" --dir .snap
+          tar --zstd -xf .snap/*.tar.zst
+          rm -rf .snap
+
+      - name: Download parallel task artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: ci-results-*
+          path: .ci-incoming
+          merge-multiple: true
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Python deps
+        run: python3 -m pip install --quiet zstandard pillow numpy
+
+      - name: Execute qa/ci/run.sh ${{ matrix.task }}
+        env:
+          CI_INCOMING_DIR: ${{ github.workspace }}/.ci-incoming
+          CI_SNAPSHOT: ${{ inputs.snapshot }}
+          CI_PLAN: ${{ inputs.plan }}
+          CI_COMMIT: ${{ needs.plan.outputs.commit }}
+          CI_RUNNER: ${{ matrix.runner }}
+          CI_RUN_ID: ${{ github.run_id }}
+        run: bash qa/ci/run.sh "${{ matrix.task }}"
+
+      - name: Upload ci-results (${{ matrix.task }})
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-results-${{ matrix.task }}
+          path: ci-results/
+          retention-days: 7
+          if-no-files-found: warn
