@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       snapshot:
-        description: 'Snapshot release tag (e.g. snap-177382a)'
+        description: 'Snapshot release tag (e.g. snap-78f2520)'
         required: true
         type: string
       plan:
@@ -18,12 +18,12 @@ permissions:
   actions: read
 
 env:
-  PW_VERSION: '1.52.0'
+  BASE_SNAPSHOT: 'snap-78f2520'
 
 jobs:
   plan:
     name: Build Matrix (${{ inputs.plan }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
       matrix: ${{ steps.parse.outputs.matrix }}
@@ -68,10 +68,11 @@ jobs:
               for item in items:
                   if isinstance(item, str):
                       tid = item
-                      runner = "macos-latest" if tid == "safari" else "ubuntu-latest"
+                      runner = "macos-latest" if tid == "safari" else "ubuntu-24.04"
                   else:
                       tid = item["id"]
-                      runner = "macos-latest" if tid == "safari" else item.get("runner", "ubuntu-latest")
+                      r = item.get("runner", "ubuntu-24.04")
+                      runner = "macos-latest" if tid == "safari" else ("ubuntu-24.04" if r == "ubuntu-latest" else r)
                   out.append({"task": tid, "runner": runner})
               return out
 
@@ -121,7 +122,7 @@ jobs:
             if ! command -v ffmpeg >/dev/null 2>&1; then brew install ffmpeg; fi
           fi
 
-      - name: Download & unpack snapshot
+      - name: Download & unpack snapshot (+ immutable base math/refs if slim)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -129,6 +130,12 @@ jobs:
           gh release download "${{ inputs.snapshot }}" --repo "${{ github.repository }}" --pattern "*.tar.zst" --dir .snap
           tar --zstd -xf .snap/*.tar.zst
           rm -rf .snap
+          if [ ! -d "artifacts/math/fast-mobile-premium" ]; then
+            mkdir -p .base
+            gh release download "${{ env.BASE_SNAPSHOT }}" --repo "${{ github.repository }}" --pattern "*.tar.zst" --dir .base
+            tar --zstd -xf .base/*.tar.zst artifacts/math/fast-mobile-premium assets/owner-final reference/r60/reference-captures/live-demo-20261116
+            rm -rf .base
+          fi
 
       - name: Setup Node 22
         uses: actions/setup-node@v4
@@ -157,14 +164,14 @@ jobs:
             .ci-pw
             ~/.cache/ms-playwright
             ~/Library/Caches/ms-playwright
-          key: ${{ runner.os }}-playwright-${{ env.PW_VERSION }}-v1
+          key: ${{ runner.os }}-playwright-latest-v2
 
       - name: Install Playwright & browsers (chromium, webkit)
         run: |
           mkdir -p .ci-pw
           if [ ! -d ".ci-pw/node_modules/playwright" ]; then
             npm --prefix .ci-pw init -y >/dev/null 2>&1 || true
-            npm --prefix .ci-pw install --no-audit --no-fund "playwright@${PW_VERSION}" "playwright-core@${PW_VERSION}"
+            npm --prefix .ci-pw install --no-audit --no-fund playwright playwright-core
           fi
           if [ "${{ runner.os }}" = "Linux" ]; then
             npx --prefix .ci-pw playwright install-deps chromium webkit
