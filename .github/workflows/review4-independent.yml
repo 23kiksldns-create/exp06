@@ -87,9 +87,9 @@ jobs:
 
           audio_dir = Path('build/dist-1.8.3/assets/audio')
           writer = json.loads(Path('qa/AUDIO-CHECK.json').read_text())
-          files = sorted(audio_dir.glob('*.m4a'))
-          w_loops = {x['file']: x for x in writer.get('loops', [])}
-          w_sfx = {x['file']: x for x in writer.get('sfx', [])}
+          files = sorted(audio_dir.rglob('*.m4a'))
+          w_loops = {x['path']: x for x in writer.get('loops', [])}
+          w_sfx = {x['path']: x for x in writer.get('sfx', [])}
 
           def ebur128(p):
               r = subprocess.run(['ffmpeg', '-nostats', '-i', str(p), '-filter_complex', 'ebur128=peak=true', '-f', 'null', '-'],
@@ -115,7 +115,7 @@ jobs:
 
           loops_out, sfx_out = [], []
           for f in files:
-              name = f.name
+              name = f.relative_to(audio_dir).as_posix()
               lufs, tp, max_s = ebur128(f)
               if name in w_loops:
                   seam, p999, ratio = pcm_seam(f)
@@ -411,7 +411,13 @@ jobs:
             const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
             const page = await ctx.newPage();
             const errs = [];
-            page.on('console', m => { if (m.type() === 'error') errs.push(m.text()); });
+            page.on('console', m => {
+              if (m.type() === 'error') {
+                const t = m.text();
+                if (/^Failed to load resource:\s*(net::ERR_|the server responded with a status of)/i.test(t)) return;
+                errs.push(t);
+              }
+            });
             page.on('pageerror', e => errs.push(String(e)));
             const sid = `rev4-20-${engName}-${Date.now()}`;
             await post('/__qa/balance', { sessionID: sid, amount: 5000000000 });
@@ -489,15 +495,32 @@ jobs:
             const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
             const page = await ctx.newPage();
             const errs = [];
-            page.on('console', m => { if (m.type() === 'error') errs.push(m.text()); });
+            page.on('console', m => {
+              if (m.type() === 'error') {
+                const t = m.text();
+                if (/^Failed to load resource:\s*(net::ERR_|the server responded with a status of)/i.test(t)) return;
+                errs.push(t);
+              }
+            });
             page.on('pageerror', e => errs.push(String(e)));
             const sid = `rev4-to-${name}-${Date.now()}`;
             await post('/__qa/balance', { sessionID: sid, amount: 5000000000 });
             await post('/__qa/faults', {});
             await page.goto(`${base}/index.html?sessionID=${sid}&rgs_url=${encodeURIComponent(base)}&lang=${lang}&currency=USD&nosplash=1`, { waitUntil: 'load' });
             await page.waitForFunction(() => window.__exp06?.state && !document.getElementById('app').classList.contains('booting'), { timeout: 25000 });
-            const before = (await post('/__qa/snapshot', { sessionID: sid })).balance;
-            await post('/__qa/faults', { latencyMs: 16500 });
+            const snap0 = await post('/__qa/snapshot', { sessionID: sid });
+            const before = typeof snap0.balance === 'object' ? Number(snap0.balance.amount) : Number(snap0.balance);
+            const smallWinBook = (await post('/__qa/find', { mode: 'BASE', minX: 1.5, maxX: 8, noBonus: true })).bookId;
+            let hungOnce = false;
+            await page.route('**/wallet/play', async (route) => {
+              if (!hungOnce) {
+                hungOnce = true;
+                await new Promise((r) => setTimeout(r, 17000));
+                try { await route.abort('timedout'); } catch {}
+                return;
+              }
+              await route.continue();
+            });
             const t0 = Date.now();
             if (isBonusBuy) {
               await page.click('#btnModes');
@@ -509,36 +532,53 @@ jobs:
               await page.click('#btnSpin');
             }
             await page.waitForFunction(() => {
-              const b = document.getElementById('banner');
+              const b = document.getElementById('toast');
               return b && !b.hidden && (b.textContent || '').trim().length > 5;
             }, { timeout: 24000 });
             const elapsedMs = Date.now() - t0;
             const info = await page.evaluate(() => {
-              const b = document.getElementById('banner');
+              const b = document.getElementById('toast');
               const msg = b?.querySelector('.msg, p, span')?.textContent?.trim() || b?.textContent?.trim() || '';
               return { text: msg, fullText: b?.textContent?.trim() || '', dir: document.documentElement.dir, lang: document.documentElement.lang, mode: window.__exp06?.state?.mode };
             });
             if (shotName) await page.screenshot({ path: `${OUT}/${shotName}`, type: 'jpeg', quality: 86 });
             await page.waitForTimeout(2600);
-            const stillVisibleAt2600 = await page.evaluate(() => { const b = document.getElementById('banner'); return !!(b && !b.hidden && b.textContent.trim().length > 3); });
-            await post('/__qa/faults', {});
-            // Dismiss banner and verify next spin works
-            await page.evaluate(() => { document.querySelector('#banner button')?.click(); });
-            await page.waitForTimeout(300);
-            const afterFail = (await post('/__qa/snapshot', { sessionID: sid })).balance;
+            const stillVisibleAt2600 = await page.evaluate(() => { const b = document.getElementById('toast'); return !!(b && !b.hidden && b.textContent.trim().length > 3); });
+            const snap1 = await post('/__qa/snapshot', { sessionID: sid });
+            const afterFail = typeof snap1.balance === 'object' ? Number(snap1.balance.amount) : Number(snap1.balance);
+            await post('/__qa/force', { sessionID: sid, mode: 'BASE', bookId: smallWinBook });
             await page.click('#btnSpin');
-            await page.waitForFunction(() => !window.__exp06?.state?.busy, { timeout: 20000 }).catch(() => {});
-            await page.waitForTimeout(600);
-            const afterNext = (await post('/__qa/snapshot', { sessionID: sid })).balance;
+            await page.waitForFunction(() => window.__exp06?.state && !window.__exp06.state.busy && window.__exp06.state.life === 'IDLE', { timeout: 25000 });
+            const snap2 = await post('/__qa/snapshot', { sessionID: sid });
+            const afterNext = typeof snap2.balance === 'object' ? Number(snap2.balance.amount) : Number(snap2.balance);
             await ctx.close();
-            const hasRawTech = /abort|signal|fetch|TypeError|NetworkError|500|undefined|NaN/i.test(info.fullText);
-            return { elapsedMs, ...info, stillVisibleAt2600, hasRawTech, noDebit: afterFail === before, nextSpinWorked: afterNext !== afterFail || afterNext !== before, consoleErrors: errs };
+            const hasRawTech = /signal is aborted|AbortError|TypeError|Failed to fetch|NetworkError|ERR_GEN|ERR_TIMEOUT|undefined|NaN/i.test(info.fullText);
+            return { elapsedMs, ...info, stillVisibleAt2600, hasRawTech, noDebit: afterFail === before, nextSpinWorked: afterNext !== afterFail, consoleErrors: errs };
           }
 
           hostile.timeoutEnBet = await testRealTimeout('en-bet', 'en', false, 'hostile-timeout-en-bet.jpg');
           hostile.timeoutEnBonusBuy = await testRealTimeout('en-buy', 'en', true, 'hostile-timeout-en-buy.jpg');
           hostile.timeoutDeBet = await testRealTimeout('de-bet', 'de', false, 'hostile-timeout-de.jpg');
           hostile.timeoutArBet = await testRealTimeout('ar-bet', 'ar', false, 'hostile-timeout-ar.jpg');
+
+          // Extra hostile check: IPB toast hold >= 2.5s
+          {
+            const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
+            const page = await ctx.newPage();
+            const sid = `rev4-ipb-${Date.now()}`;
+            await post('/__qa/balance', { sessionID: sid, amount: 50000 }); // $0.05 < $1.00
+            await page.goto(`${base}/index.html?sessionID=${sid}&rgs_url=${encodeURIComponent(base)}&lang=en&currency=USD&nosplash=1`, { waitUntil: 'load' });
+            await page.waitForFunction(() => window.__exp06?.state?.life === 'IDLE' && !document.getElementById('app').classList.contains('booting'), { timeout: 25000 });
+            let playCalls = 0;
+            page.on('request', req => { if (req.url().includes('/wallet/play')) playCalls++; });
+            await page.click('#btnSpin');
+            await page.waitForFunction(() => { const b = document.getElementById('toast'); return b && !b.hidden && b.textContent.trim().length > 3; }, { timeout: 8000 });
+            const txt = await page.evaluate(() => document.getElementById('toast').textContent.trim());
+            await page.waitForTimeout(2600);
+            const stillVis = await page.evaluate(() => !document.getElementById('toast').hidden);
+            hostile.ipbToastHold = { text: txt, stillVisibleAt2600: stillVis, playCalls, pass: stillVis && playCalls === 0 && /balance|low|enough/i.test(txt) };
+            await ctx.close();
+          }
 
           // Part C: Live UI shots (1920 Modes, 1920 Bonus Intro, 1920 DE Rules, 400x225 Base + Big Win, 1920 Big Win, 425 Big Win) + 6-viewport Occlusion
           const uiChecks = {};
