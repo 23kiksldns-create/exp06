@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 env:
-  BASE_SNAPSHOT: snap-a596846
+  BASE_SNAPSHOT: 'snap-math-v2'
 
 jobs:
   rev4_kit_occ_trans:
