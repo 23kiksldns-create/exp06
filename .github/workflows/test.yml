@@ -12,13 +12,18 @@ on:
         required: true
         default: 'smoke'
         type: string
+      parallel:
+        description: 'Adaptive max-parallel jobs (3..10, computed by ci.sh from 20 - busy across 8 repos)'
+        required: false
+        default: '4'
+        type: string
 
 permissions:
   contents: read
   actions: read
 
 env:
-  BASE_SNAPSHOT: 'snap-78f2520'
+  BASE_SNAPSHOT: 'snap-math-v2'
 
 jobs:
   plan:
@@ -113,7 +118,7 @@ jobs:
     timeout-minutes: 90
     strategy:
       fail-fast: false
-      max-parallel: 3
+      max-parallel: ${{ fromJSON(inputs.parallel || '4') }}
       matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
     steps:
       - name: Ensure zstd & ffmpeg
@@ -211,7 +216,7 @@ jobs:
     timeout-minutes: 25
     strategy:
       fail-fast: false
-      max-parallel: 3
+      max-parallel: ${{ fromJSON(inputs.parallel || '4') }}
       matrix: ${{ fromJson(needs.plan.outputs.post_matrix) }}
     steps:
       - name: Ensure zstd
