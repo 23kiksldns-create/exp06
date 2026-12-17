@@ -208,6 +208,29 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
 
+      - name: Compute 17f proof digest
+        id: proof
+        if: success()
+        run: |
+          for f in qa/ADMISSION.json qa/INDEPENDENT.json; do
+            if [ -f "$f" ]; then
+              DIG=$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$f")
+              echo "file=$f" >> "$GITHUB_OUTPUT"
+              echo "digest=$DIG" >> "$GITHUB_OUTPUT"
+              echo "17F_PROOF_ARTIFACT file=$f name=av-$DIG"
+              break
+            fi
+          done
+
+      - name: Upload 17f proof artifact
+        if: steps.proof.outputs.digest != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: av-${{ steps.proof.outputs.digest }}
+          path: ${{ steps.proof.outputs.file }}
+          retention-days: 14
+          if-no-files-found: error
+
   post:
     name: Post · ${{ matrix.task }}
     needs: [plan, run]
@@ -272,3 +295,26 @@ jobs:
           path: ci-results/
           retention-days: 7
           if-no-files-found: warn
+
+      - name: Compute 17f proof digest
+        id: proof
+        if: success()
+        run: |
+          for f in qa/ADMISSION.json qa/INDEPENDENT.json; do
+            if [ -f "$f" ]; then
+              DIG=$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$f")
+              echo "file=$f" >> "$GITHUB_OUTPUT"
+              echo "digest=$DIG" >> "$GITHUB_OUTPUT"
+              echo "17F_PROOF_ARTIFACT file=$f name=av-$DIG"
+              break
+            fi
+          done
+
+      - name: Upload 17f proof artifact
+        if: steps.proof.outputs.digest != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: av-${{ steps.proof.outputs.digest }}
+          path: ${{ steps.proof.outputs.file }}
+          retention-days: 14
+          if-no-files-found: error
