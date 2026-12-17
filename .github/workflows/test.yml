@@ -78,6 +78,10 @@ jobs:
 
           tasks = normalize(plan.get("tasks", []))
           post_tasks = normalize(plan.get("post_tasks", []))
+          mac_count = sum(1 for t in tasks + post_tasks if "macos" in t["runner"])
+          if mac_count > 1:
+              print(f"ERROR: plan '{plan_name}' requests {mac_count} macOS jobs (max 1 per §13)", file=sys.stderr)
+              sys.exit(1)
 
           commit = snapshot[5:] if snapshot.startswith("snap-") else snapshot
           snap_meta = Path("qa/ci/SNAPSHOT.json")
@@ -109,6 +113,7 @@ jobs:
     timeout-minutes: 90
     strategy:
       fail-fast: false
+      max-parallel: 3
       matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
     steps:
       - name: Ensure zstd & ffmpeg
@@ -206,6 +211,7 @@ jobs:
     timeout-minutes: 25
     strategy:
       fail-fast: false
+      max-parallel: 3
       matrix: ${{ fromJson(needs.plan.outputs.post_matrix) }}
     steps:
       - name: Ensure zstd
