@@ -1,0 +1,1106 @@
+name: EXP06 Independent Review #4 Audit
+
+on:
+  workflow_dispatch:
+    inputs:
+      snapshot:
+        description: 'Snapshot release tag (e.g. snap-872085b)'
+        required: true
+        default: 'snap-872085b'
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  BASE_SNAPSHOT: 'snap-math-v2'
+
+jobs:
+  rev4_media_audio_kit:
+    name: Rev4 · Media, Audio, Transition & Review-Kit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Ensure tools
+        run: |
+          if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v zstd >/dev/null 2>&1; then
+            sudo rm -f /etc/apt/sources.list.d/microsoft* /etc/apt/sources.list.d/azure* 2>/dev/null || true
+            (sudo apt-get update || true) && sudo apt-get install -y --no-install-recommends ffmpeg zstd
+          fi
+
+      - name: Unpack snapshot + base math
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p .snap .base
+          gh release download "${{ inputs.snapshot }}" --repo "${{ github.repository }}" --pattern "*.tar.zst" --dir .snap
+          tar --zstd -xf .snap/*.tar.zst
+          rm -rf .snap
+          if [ ! -d "artifacts/math/fast-mobile-premium" ]; then
+            gh release download "${{ env.BASE_SNAPSHOT }}" --repo "${{ github.repository }}" --pattern "*.tar.zst" --dir .base
+            tar --zstd -xf .base/*.tar.zst artifacts/math/fast-mobile-premium assets/owner-final reference/r60/reference-captures/live-demo-20261116
+            rm -rf .base
+          fi
+          find . -maxdepth 6 -name '._*' -delete 2>/dev/null || true
+
+      - name: Setup Node & Python
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-exp06-v1
+      - run: python3 -m pip install --quiet zstandard pillow numpy
+      - uses: actions/cache@v4
+        with:
+          path: |
+            .ci-pw
+            ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-latest-v2
+      - run: |
+          mkdir -p .ci-pw
+          if [ ! -d ".ci-pw/node_modules/playwright" ]; then
+            npm --prefix .ci-pw init -y >/dev/null 2>&1 || true
+            npm --prefix .ci-pw install --no-audit --no-fund playwright playwright-core
+          fi
+          npx --prefix .ci-pw playwright install-deps chromium
+          npx --prefix .ci-pw playwright install chromium
+          ln -sfn "${{ github.workspace }}/.ci-pw/node_modules" "${{ github.workspace }}/node_modules"
+
+      - name: Build & Run Independent Audio, Intro, Review-Kit & Transition Audits
+        env:
+          NODE_PATH: ${{ github.workspace }}/.ci-pw/node_modules
+        run: |
+          mkdir -p ci-results/rev4_media_audio_kit
+          (cd code && npm run build)
+
+          # 1. Independent Audio Audit (42 .m4a files: LUFS, True Peak, PCM loop seams, key SFX delta)
+          python3 - <<'PY'
+          import json, math, re, subprocess
+          from pathlib import Path
+          import numpy as np
+
+          audio_dir = Path('build/dist-1.8.3/assets/audio')
+          writer = json.loads(Path('qa/AUDIO-CHECK.json').read_text())
+          files = sorted(audio_dir.glob('*.m4a'))
+          w_loops = {x['file']: x for x in writer.get('loops', [])}
+          w_sfx = {x['file']: x for x in writer.get('sfx', [])}
+
+          def ebur128(p):
+              r = subprocess.run(['ffmpeg', '-nostats', '-i', str(p), '-filter_complex', 'ebur128=peak=true', '-f', 'null', '-'],
+                                 capture_output=True, text=True)
+              txt = r.stderr
+              # Summary block at end
+              m_i = re.findall(r'I:\s+(-?[0-9.]+)\s+LUFS', txt)
+              m_tp = re.findall(r'Peak:\s+(-?[0-9.]+)\s+dBFS', txt)
+              m_st = re.findall(r'S:\s+(-?[0-9.]+)', txt)
+              lufs = float(m_i[-1]) if m_i else None
+              tp = float(m_tp[-1]) if m_tp else None
+              max_s = max((float(x) for x in m_st if float(x) > -69), default=lufs)
+              return lufs, tp, max_s
+
+          def pcm_seam(p):
+              raw = subprocess.check_output(['ffmpeg', '-v', 'error', '-i', str(p), '-ar', '44100', '-ac', '2', '-f', 'f32le', '-'])
+              arr = np.frombuffer(raw, dtype=np.float32).reshape(-1, 2)
+              diffs = np.abs(np.diff(arr, axis=0)).max(axis=1)
+              p999 = float(np.percentile(diffs, 99.9))
+              seam = float(np.abs(arr[0] - arr[-1]).max())
+              ratio = seam / p999 if p999 > 0 else 0.0
+              return round(seam, 6), round(p999, 6), round(ratio, 4)
+
+          loops_out, sfx_out = [], []
+          for f in files:
+              name = f.name
+              lufs, tp, max_s = ebur128(f)
+              if name in w_loops:
+                  seam, p999, ratio = pcm_seam(f)
+                  wl = w_loops[name]
+                  loops_out.append({
+                      'file': name, 'lufs': lufs, 'writerLufs': wl['lufs'],
+                      'tp': tp, 'writerTp': wl['truePeakDbtp'],
+                      'seamRatio': ratio, 'writerSeamRatio': round(wl['seam']['seamDiff'] / wl['seam']['interiorP999'], 4),
+                      'pass': bool(-19.0 <= lufs <= -17.0 and tp <= -1.0 and ratio <= 2.0),
+                  })
+              else:
+                  ws = w_sfx.get(name, {})
+                  sfx_out.append({
+                      'file': name, 'lufs': lufs, 'maxS': max_s, 'tp': tp,
+                      'keyEvent': bool(ws.get('keyEvent')), 'writerDeltaLu': ws.get('deltaLuVsMusic'),
+                      'pass': bool(tp <= -1.0),
+                  })
+
+          music_ref = float(np.mean([x['lufs'] for x in loops_out])) if loops_out else -18.0
+          for s in sfx_out:
+              if s['keyEvent'] and s['maxS'] is not None:
+                  s['deltaVsMusic'] = round(s['maxS'] - music_ref, 2)
+                  s['deltaPass'] = abs(s['deltaVsMusic']) <= 6.0
+
+          rep = {
+              'totalFiles': len(files),
+              'loopsCount': len(loops_out),
+              'sfxCount': len(sfx_out),
+              'musicMeanLufs': round(music_ref, 2),
+              'maxTpDbtp': max(x['tp'] for x in loops_out + sfx_out),
+              'maxSeamRatio': max(x['seamRatio'] for x in loops_out),
+              'maxKeySfxAbsDeltaLu': max(abs(x['deltaVsMusic']) for x in sfx_out if x['keyEvent']),
+              'loopsAllPass': all(x['pass'] for x in loops_out),
+              'sfxAllPass': all(x['pass'] and (not x['keyEvent'] or x.get('deltaPass')) for x in sfx_out),
+              'loops': loops_out,
+              'keySfx': [x for x in sfx_out if x['keyEvent']],
+          }
+          Path('ci-results/rev4_media_audio_kit/audio-audit.json').write_text(json.dumps(rep, indent=2) + '\n')
+          print('AUDIO_AUDIT', rep['totalFiles'], 'loopsPass=', rep['loopsAllPass'], 'sfxPass=', rep['sfxAllPass'], 'maxTP=', rep['maxTpDbtp'], 'maxSeam=', rep['maxSeamRatio'], 'maxSfxDelta=', rep['maxKeySfxAbsDeltaLu'])
+          PY
+
+          # 2. Independent Intro Video Audit + frames at 0.1s, 1.5s, 4.0s
+          python3 - <<'PY'
+          import json, subprocess
+          from pathlib import Path
+          import numpy as np
+          from PIL import Image
+
+          vdir = Path('build/dist-1.8.3/assets/video')
+          out_dir = Path('ci-results/rev4_media_audio_kit')
+          files = {}
+          for fn in ['splash-1080p.mp4', 'splash-1080p.webm', 'splash-720p.mp4', 'splash-720p.webm', 'splash-poster.webp']:
+              p = vdir / fn
+              files[fn] = {'exists': p.exists(), 'mb': round(p.stat().st_size / 1048576, 3) if p.exists() else None}
+          mp4 = vdir / 'splash-1080p.mp4'
+          probe = json.loads(subprocess.check_output([
+              'ffprobe', '-v', 'error', '-show_format', '-show_streams', '-of', 'json', str(mp4)
+          ], text=True))
+          dur = float(probe['format']['duration'])
+          br_kbps = round(float(probe['format']['bit_rate']) / 1000.0, 1)
+
+          fdir = Path('.tmp/rev4-intro-frames')
+          fdir.mkdir(parents=True, exist_ok=True)
+          subprocess.check_call(['ffmpeg', '-v', 'error', '-y', '-i', str(mp4), '-vf', 'fps=10', str(fdir / 'f_%04d.png')])
+          fpaths = sorted(fdir.glob('f_*.png'))
+          arrs = [np.asarray(Image.open(p).convert('RGB').resize((320, 180), Image.Resampling.BILINEAR), dtype=np.float32) for p in fpaths]
+          diffs = [round(float(np.abs(arrs[i] - arrs[i-1]).mean() / 255.0 * 100.0), 3) for i in range(1, len(arrs))]
+          cur, mx = 0.0, 0.0
+          for d in diffs:
+              if d < 1.0:
+                  cur += 0.1
+                  mx = max(mx, cur)
+              else:
+                  cur = 0.0
+          for sec, tag in [(0.1, '0_1s'), (1.5, '1_5s'), (4.0, '4_0s')]:
+              idx = min(len(fpaths) - 1, max(0, int(round(sec * 10))))
+              Image.open(fpaths[idx]).convert('RGB').resize((960, 540), Image.Resampling.LANCZOS).save(out_dir / f'intro-{tag}.jpg', quality=86)
+          poster = Image.open(vdir / 'splash-poster.webp')
+          rep = {
+              'files': files,
+              'allUnder6MB': all(v['exists'] and v['mb'] <= 6.0 for v in files.values()),
+              'durationSec': round(dur, 2),
+              'bitrateKbps': br_kbps,
+              'posterSize': list(poster.size),
+              'frames10fps': len(fpaths),
+              'minDiffPct': min(diffs),
+              'avgDiffPct': round(sum(diffs) / len(diffs), 3),
+              'maxStaticRunSec': round(mx, 2),
+              'pass': bool(8.0 <= dur <= 20.0 and mx <= 0.5 and all(v['exists'] and v['mb'] <= 6.0 for v in files.values())),
+          }
+          (out_dir / 'intro-audit.json').write_text(json.dumps(rep, indent=2) + '\n')
+          print('INTRO_AUDIT', json.dumps({k: rep[k] for k in ['durationSec', 'bitrateKbps', 'posterSize', 'minDiffPct', 'avgDiffPct', 'maxStaticRunSec', 'pass']}))
+          PY
+
+          # 3. Independent REVIEW-KIT.md verification + live Base->Bonus transition recording
+          node - <<'JS'
+          import { spawn, execFileSync } from 'node:child_process';
+          import { mkdirSync, readFileSync, writeFileSync, rmSync, readdirSync } from 'node:fs';
+          import { join } from 'node:path';
+          import { createRequire } from 'node:module';
+          const require = createRequire(import.meta.url);
+          const { chromium } = require('playwright');
+
+          const OUT = 'ci-results/rev4_media_audio_kit';
+          // 3a. Run originality.mjs --out from REVIEW-KIT
+          execFileSync(process.execPath, ['qa/originality.mjs', '--out', `${OUT}/kit-originality.json`], { stdio: 'inherit' });
+          const orig = JSON.parse(readFileSync(`${OUT}/kit-originality.json`, 'utf8'));
+
+          // 3b. Run mock-rgs-server.mjs with REVIEW-KIT exact command
+          const srv = spawn(process.execPath, [
+            'code/scripts/mock-rgs-server.mjs',
+            '--math', 'artifacts/math/fast-mobile-premium',
+            '--static', 'build/dist-1.8.3',
+            '--port', '5616',
+            '--modes', 'BASE,HALO_AWAKENING',
+          ], { stdio: ['ignore', 'pipe', 'pipe'] });
+          const base = 'http://127.0.0.1:5616';
+          for (let i = 0; i < 120; i++) {
+            try { const r = await fetch(`${base}/health`); if (r.ok) break; } catch {}
+            await new Promise(r => setTimeout(r, 250));
+          }
+
+          const kit = {};
+          kit.health = await (await fetch(`${base}/health`)).json();
+          const findRes = await (await fetch(`${base}/__qa/find`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ mode: 'BASE', minX: 25, maxX: 90, noBonus: true }) })).json();
+          kit.findBigWin = findRes;
+          kit.forceBigWin = await (await fetch(`${base}/__qa/force`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sessionID: 'rev4-kit', mode: 'BASE', bookId: findRes.bookId }) })).json();
+          await fetch(`${base}/__qa/faults`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ playLostResponse: true, latencyMs: 5000 }) });
+          kit.faultReset = await (await fetch(`${base}/__qa/faults`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).json();
+          kit.snapshot = await (await fetch(`${base}/__qa/snapshot`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sessionID: 'rev4-kit' }) })).json();
+
+          // 3c. Independent live Base -> Bonus transition recording & 10fps motion check
+          const workDir = '.tmp/rev4-trans';
+          mkdirSync(workDir, { recursive: true });
+          const browser = await chromium.launch({ headless: true });
+          const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1, recordVideo: { dir: workDir, size: { width: 1280, height: 720 } } });
+          const page = await ctx.newPage();
+          const videoStart = Date.now();
+          const errs = [];
+          page.on('console', m => { if (m.type() === 'error') errs.push(m.text()); });
+          page.on('pageerror', e => errs.push(String(e)));
+
+          await page.goto(`${base}/index.html?sessionID=rev4-trans&rgs_url=${encodeURIComponent(base)}&lang=en&currency=USD&nosplash=1`, { waitUntil: 'load' });
+          await page.waitForFunction(() => window.__exp06?.state && !document.getElementById('app').classList.contains('booting'), { timeout: 25000 });
+          await page.waitForTimeout(300);
+          await page.click('#btnModes');
+          await page.waitForSelector('.mode[data-m="HALO_AWAKENING"]', { timeout: 8000 });
+          await page.click('.mode[data-m="HALO_AWAKENING"]');
+          await page.waitForSelector('button[data-a="ok"]', { timeout: 8000 });
+          await page.click('button[data-a="ok"]');
+          await page.waitForFunction(() => {
+            const a = document.getElementById('app'), o = document.getElementById('overlay');
+            return a?.classList.contains('wiping') || a?.classList.contains('swapping') || a?.classList.contains('bonus') || (o && !o.hidden);
+          }, { timeout: 20000 });
+          const t0 = Date.now();
+          await page.waitForSelector('#overlay .intro', { timeout: 15000 }).catch(() => {});
+          await page.waitForFunction(() => {
+            const a = document.getElementById('app'), o = document.getElementById('overlay');
+            return a?.classList.contains('bonus') && !a?.classList.contains('wiping') && (!o || o.hidden);
+          }, { timeout: 15000 }).catch(() => {});
+          const t1 = Date.now();
+          const vid = page.video();
+          await ctx.close();
+          const vpath = await vid.path();
+          await browser.close();
+
+          const probed = parseFloat(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', vpath], { encoding: 'utf8' }).trim());
+          const rawS = Math.max(0, (t0 - videoStart) / 1000);
+          const rawD = Math.max(2.0, Math.min(10.0, (t1 - t0) / 1000));
+          const dur = Math.min(rawD, Math.max(2.0, probed - 0.05));
+          const start = Math.max(0, Math.min(rawS, Math.max(0, probed - dur)));
+          const fdir = join(workDir, 'f10');
+          mkdirSync(fdir, { recursive: true });
+          execFileSync('ffmpeg', ['-v', 'error', '-y', '-ss', start.toFixed(3), '-t', dur.toFixed(3), '-i', vpath, '-vf', 'fps=10', join(fdir, 'f_%04d.png')]);
+          const transStats = JSON.parse(execFileSync('python3', ['-c', `
+          import glob, json, numpy as np
+          from PIL import Image
+          files = sorted(glob.glob(${JSON.stringify(join(fdir, 'f_*.png'))}))
+          arrs = [np.asarray(Image.open(f).convert('RGB').resize((320, 180), Image.Resampling.BILINEAR), dtype=np.float32) for f in files]
+          diffs = [round(float(np.abs(arrs[i]-arrs[i-1]).mean()/255.0*100.0), 3) for i in range(1, len(arrs))]
+          cur, mx = 0.0, 0.0
+          for d in diffs:
+              if d < 1.0: cur += 0.1; mx = max(mx, cur)
+              else: cur = 0.0
+          for idx, tag in [(5, '0_5s'), (20, '2_0s'), (40, '4_0s')]:
+              if idx < len(files):
+                  Image.open(files[idx]).convert('RGB').resize((960, 540), Image.Resampling.LANCZOS).save(${JSON.stringify(OUT)} + '/trans-' + tag + '.jpg', quality=85)
+          print(json.dumps({'frames': len(files), 'maxStaticRunSec': round(mx, 2), 'avgDiffPct': round(sum(diffs)/max(1,len(diffs)), 3), 'minDiffPct': min(diffs) if diffs else 0}))
+          `], { encoding: 'utf8' }));
+
+          await fetch(`${base}/__qa/shutdown`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).catch(() => {});
+          srv.kill('SIGTERM');
+          rmSync(workDir, { recursive: true, force: true });
+
+          const out = {
+            originalityPass: orig.pass,
+            originalitySummary: { checked: orig.checkedStringsCount, langs: orig.languagesAudited, localeStrings: orig.localeStringsChecked, modes: orig.modeIdsChecked?.length, maxSim: orig.maxSimilarity, violations: orig.violationsCount },
+            reviewKit: kit,
+            transition: { ...transStats, windowSec: +dur.toFixed(2), consoleErrors: errs, pass: transStats.maxStaticRunSec <= 0.5 && errs.length === 0 },
+          };
+          writeFileSync(`${OUT}/kit-and-transition.json`, JSON.stringify(out, null, 2) + '\n');
+          console.log('KIT_AND_TRANSITION', JSON.stringify(out.originalitySummary), JSON.stringify(out.transition));
+          JS
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rev4-media-audio-kit
+          path: ci-results/rev4_media_audio_kit/
+          retention-days: 3
+
+  rev4_browser_hostile_perf:
+    name: Rev4 · Rounds, Hostile (EN/DE/AR), UI/400x225, Density, Trace & TTI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Ensure tools
+        run: |
+          if ! command -v zstd >/dev/null 2>&1; then
+            sudo rm -f /etc/apt/sources.list.d/microsoft* /etc/apt/sources.list.d/azure* 2>/dev/null || true
+            (sudo apt-get update || true) && sudo apt-get install -y --no-install-recommends zstd
+          fi
+      - name: Unpack snapshot + base math
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p .snap .base
+          gh release download "${{ inputs.snapshot }}" --repo "${{ github.repository }}" --pattern "*.tar.zst" --dir .snap
+          tar --zstd -xf .snap/*.tar.zst
+          rm -rf .snap
+          if [ ! -d "artifacts/math/fast-mobile-premium" ]; then
+            gh release download "${{ env.BASE_SNAPSHOT }}" --repo "${{ github.repository }}" --pattern "*.tar.zst" --dir .base
+            tar --zstd -xf .base/*.tar.zst artifacts/math/fast-mobile-premium assets/owner-final
+            rm -rf .base
+          fi
+          find . -maxdepth 6 -name '._*' -delete 2>/dev/null || true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/cache@v4
+        with:
+          path: |
+            .ci-pw
+            ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-latest-v2
+      - run: |
+          mkdir -p .ci-pw
+          if [ ! -d ".ci-pw/node_modules/playwright" ]; then
+            npm --prefix .ci-pw init -y >/dev/null 2>&1 || true
+            npm --prefix .ci-pw install --no-audit --no-fund playwright playwright-core
+          fi
+          npx --prefix .ci-pw playwright install-deps chromium webkit
+          npx --prefix .ci-pw playwright install chromium webkit
+          ln -sfn "${{ github.workspace }}/.ci-pw/node_modules" "${{ github.workspace }}/node_modules"
+
+      - name: Build & Run Independent Browser Audits
+        env:
+          NODE_PATH: ${{ github.workspace }}/.ci-pw/node_modules
+        run: |
+          mkdir -p ci-results/rev4_browser_hostile_perf
+          (cd code && npm run build)
+          node - <<'JS'
+          import { spawn } from 'node:child_process';
+          import { readFileSync, writeFileSync } from 'node:fs';
+          import { createRequire } from 'node:module';
+          const require = createRequire(import.meta.url);
+          const { chromium, webkit } = require('playwright');
+
+          const OUT = 'ci-results/rev4_browser_hostile_perf';
+          const port = 5624;
+          const srv = spawn(process.execPath, [
+            'code/scripts/mock-rgs-server.mjs',
+            '--math', 'artifacts/math/fast-mobile-premium',
+            '--static', 'build/dist-1.8.3',
+            '--port', String(port),
+            '--modes', 'BASE,HALO_AWAKENING',
+          ], { stdio: ['ignore', 'pipe', 'pipe'] });
+          const base = `http://127.0.0.1:${port}`;
+          for (let i = 0; i < 120; i++) {
+            try { const r = await fetch(`${base}/health`); if (r.ok) break; } catch {}
+            await new Promise(r => setTimeout(r, 250));
+          }
+
+          const post = (p, b) => fetch(`${base}${p}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) }).then(r => r.json());
+          const USD_RX = /^\$(?:0|[1-9][0-9]{0,2}(?:,[0-9]{3})*)\.[0-9]{2}$/;
+          const fmtMicro = (m) => '$' + (m / 1e6).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+          async function run20Rounds(engName, eng) {
+            const browser = await eng.launch({ headless: true });
+            const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
+            const page = await ctx.newPage();
+            const errs = [];
+            page.on('console', m => { if (m.type() === 'error') errs.push(m.text()); });
+            page.on('pageerror', e => errs.push(String(e)));
+            const sid = `rev4-20-${engName}-${Date.now()}`;
+            await post('/__qa/balance', { sessionID: sid, amount: 5000000000 });
+            await page.goto(`${base}/index.html?sessionID=${sid}&rgs_url=${encodeURIComponent(base)}&lang=en&currency=USD&nosplash=1`, { waitUntil: 'load' });
+            await page.waitForFunction(() => window.__exp06?.state && !document.getElementById('app').classList.contains('booting'), { timeout: 25000 });
+            await page.click('#btnTurbo');
+
+            // 50ms money poller inside page
+            await page.evaluate(() => {
+              window.__rev4Fmt = { samples: 0, bad: [] };
+              const rx = /^\$(?:0|[1-9][0-9]{0,2}(?:,[0-9]{3})*)\.[0-9]{2}$/;
+              window.__rev4Int = setInterval(() => {
+                for (const id of ['balance', 'win', 'bet', 'bwAmt', 'fsWin']) {
+                  const el = document.getElementById(id);
+                  if (!el || el.offsetParent === null) continue;
+                  const txt = (el.textContent || '').trim();
+                  if (!txt || !txt.startsWith('$')) continue;
+                  window.__rev4Fmt.samples++;
+                  if (!rx.test(txt) && window.__rev4Fmt.bad.length < 20) window.__rev4Fmt.bad.push({ id, txt });
+                }
+              }, 50);
+            });
+
+            let balMismatches = 0;
+            let bonusImmediateCredit = false;
+            const mismatchSamples = [];
+            for (let r = 0; r < 20; r++) {
+              if (r === 10) {
+                // Real bonus round (HALO_AWAKENING)!
+                await page.click('#btnModes');
+                await page.waitForSelector('.mode[data-m="HALO_AWAKENING"]', { timeout: 8000 });
+                await page.click('.mode[data-m="HALO_AWAKENING"]');
+                await page.waitForSelector('button[data-a="ok"]', { timeout: 8000 });
+                await page.click('button[data-a="ok"]');
+              } else {
+                await page.click('#btnSpin');
+              }
+              // Wait until busy, then allow skip/dismiss overlays until settled
+              const deadline = Date.now() + 90000;
+              while (Date.now() < deadline) {
+                const st = await page.evaluate(() => {
+                  const ov = document.getElementById('overlay');
+                  if (ov && !ov.hidden) { ov.click(); return { busy: true }; }
+                  const b = window.__exp06?.state?.busy;
+                  if (b) { document.getElementById('btnSpin')?.click(); return { busy: true }; }
+                  return { busy: false, bal: document.getElementById('balance')?.textContent?.trim(), mode: window.__exp06?.state?.mode };
+                });
+                if (!st.busy) break;
+                await page.waitForTimeout(180);
+              }
+              await page.waitForTimeout(120);
+              const snap = await post('/__qa/snapshot', { sessionID: sid });
+              const domBal = await page.locator('#balance').innerText();
+              const expBal = fmtMicro(snap.balance);
+              if (domBal.trim() !== expBal) {
+                balMismatches++;
+                mismatchSamples.push({ r, domBal, expBal });
+              }
+              if (r === 10 && domBal.trim() === expBal) bonusImmediateCredit = true;
+            }
+            const fmt = await page.evaluate(() => { clearInterval(window.__rev4Int); return window.__rev4Fmt; });
+            await browser.close();
+            return { engine: engName, rounds: 20, balMismatches, mismatchSamples, bonusImmediateCredit, moneySamples: fmt.samples, badMoneyFormats: fmt.bad, consoleErrors: errs, pass: balMismatches === 0 && fmt.bad.length === 0 && errs.length === 0 && bonusImmediateCredit };
+          }
+
+          const roundsCr = await run20Rounds('chromium', chromium);
+          const roundsWk = await run20Rounds('webkit', webkit);
+          console.log('ROUNDS_20', JSON.stringify({ cr: roundsCr.pass, wk: roundsWk.pass, crFmt: roundsCr.moneySamples, wkFmt: roundsWk.moneySamples }));
+
+          // Part B: Hostile 15s timeouts (EN bet, EN bonus buy, DE bet, AR RTL bet) + IPB hold + 423/500/non-JSON + WK rotation
+          const hostile = {};
+          const browser = await chromium.launch({ headless: true });
+
+          async function testRealTimeout(name, lang, isBonusBuy, shotName) {
+            const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
+            const page = await ctx.newPage();
+            const errs = [];
+            page.on('console', m => { if (m.type() === 'error') errs.push(m.text()); });
+            page.on('pageerror', e => errs.push(String(e)));
+            const sid = `rev4-to-${name}-${Date.now()}`;
+            await post('/__qa/balance', { sessionID: sid, amount: 5000000000 });
+            await post('/__qa/faults', {});
+            await page.goto(`${base}/index.html?sessionID=${sid}&rgs_url=${encodeURIComponent(base)}&lang=${lang}&currency=USD&nosplash=1`, { waitUntil: 'load' });
+            await page.waitForFunction(() => window.__exp06?.state && !document.getElementById('app').classList.contains('booting'), { timeout: 25000 });
+            const before = (await post('/__qa/snapshot', { sessionID: sid })).balance;
+            await post('/__qa/faults', { latencyMs: 16500 });
+            const t0 = Date.now();
+            if (isBonusBuy) {
+              await page.click('#btnModes');
+              await page.waitForSelector('.mode[data-m="HALO_AWAKENING"]', { timeout: 8000 });
+              await page.click('.mode[data-m="HALO_AWAKENING"]');
+              await page.waitForSelector('button[data-a="ok"]', { timeout: 8000 });
+              await page.click('button[data-a="ok"]');
+            } else {
+              await page.click('#btnSpin');
+            }
+            await page.waitForFunction(() => {
+              const b = document.getElementById('banner');
+              return b && !b.hidden && (b.textContent || '').trim().length > 5;
+            }, { timeout: 24000 });
+            const elapsedMs = Date.now() - t0;
+            const info = await page.evaluate(() => {
+              const b = document.getElementById('banner');
+              const msg = b?.querySelector('.msg, p, span')?.textContent?.trim() || b?.textContent?.trim() || '';
+              return { text: msg, fullText: b?.textContent?.trim() || '', dir: document.documentElement.dir, lang: document.documentElement.lang, mode: window.__exp06?.state?.mode };
+            });
+            if (shotName) await page.screenshot({ path: `${OUT}/${shotName}`, type: 'jpeg', quality: 86 });
+            await page.waitForTimeout(2600);
+            const stillVisibleAt2600 = await page.evaluate(() => { const b = document.getElementById('banner'); return !!(b && !b.hidden && b.textContent.trim().length > 3); });
+            await post('/__qa/faults', {});
+            // Dismiss banner and verify next spin works
+            await page.evaluate(() => { document.querySelector('#banner button')?.click(); });
+            await page.waitForTimeout(300);
+            const afterFail = (await post('/__qa/snapshot', { sessionID: sid })).balance;
+            await page.click('#btnSpin');
+            await page.waitForFunction(() => !window.__exp06?.state?.busy, { timeout: 20000 }).catch(() => {});
+            await page.waitForTimeout(600);
+            const afterNext = (await post('/__qa/snapshot', { sessionID: sid })).balance;
+            await ctx.close();
+            const hasRawTech = /abort|signal|fetch|TypeError|NetworkError|500|undefined|NaN/i.test(info.fullText);
+            return { elapsedMs, ...info, stillVisibleAt2600, hasRawTech, noDebit: afterFail === before, nextSpinWorked: afterNext !== afterFail || afterNext !== before, consoleErrors: errs };
+          }
+
+          hostile.timeoutEnBet = await testRealTimeout('en-bet', 'en', false, 'hostile-timeout-en-bet.jpg');
+          hostile.timeoutEnBonusBuy = await testRealTimeout('en-buy', 'en', true, 'hostile-timeout-en-buy.jpg');
+          hostile.timeoutDeBet = await testRealTimeout('de-bet', 'de', false, 'hostile-timeout-de.jpg');
+          hostile.timeoutArBet = await testRealTimeout('ar-bet', 'ar', false, 'hostile-timeout-ar.jpg');
+
+          // Part C: Live UI shots (1920 Modes, 1920 Bonus Intro, 1920 DE Rules, 400x225 Base + Big Win, 1920 Big Win, 425 Big Win) + 6-viewport Occlusion
+          const uiChecks = {};
+          {
+            const ctx = await browser.newContext({ viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1 });
+            const page = await ctx.newPage();
+            const sid = `rev4-ui-1920-${Date.now()}`;
+            await post('/__qa/balance', { sessionID: sid, amount: 5000000000 });
+            await page.goto(`${base}/index.html?sessionID=${sid}&rgs_url=${encodeURIComponent(base)}&lang=en&currency=USD&nosplash=1`, { waitUntil: 'load' });
+            await page.waitForFunction(() => window.__exp06?.state && !document.getElementById('app').classList.contains('booting'), { timeout: 25000 });
+            await page.waitForTimeout(300);
+
+            // Modes EN
+            await page.click('#btnModes');
+            await page.waitForSelector('#modal:not([hidden])', { timeout: 8000 });
+            const modesText = await page.locator('#modal').innerText();
+            await page.screenshot({ path: `${OUT}/ui-1920-modes.jpg`, type: 'jpeg', quality: 86 });
+            uiChecks.modesEn = {
+              hasFeatureSanctum: /Feature Sanctum/i.test(modesText),
+              hasBonusSpins: /10 bonus spins/i.test(modesText),
+              hasHeartChestSeal: /heart chest seal/i.test(modesText),
+              hasFreeDropLeak: /free drop/i.test(modesText),
+              hasKeyLeak: /\bkeys?\b/i.test(modesText),
+              hasUnresolvedBrace: /\{[^}]+\}/.test(modesText),
+            };
+            // Click HALO_AWAKENING -> Bonus Intro
+            await page.click('.mode[data-m="HALO_AWAKENING"]');
+            await page.waitForSelector('button[data-a="ok"]', { timeout: 8000 });
+            await page.click('button[data-a="ok"]');
+            await page.waitForSelector('#overlay:not([hidden]) .intro', { timeout: 15000 });
+            await page.waitForTimeout(350);
+            const introText = await page.locator('#overlay').innerText();
+            await page.screenshot({ path: `${OUT}/ui-1920-bonus-intro.jpg`, type: 'jpeg', quality: 86 });
+            uiChecks.bonusIntroEn = {
+              text: introText,
+              hasBonusSpins: /10 bonus spins/i.test(introText),
+              hasFreeDropLeak: /free drop/i.test(introText),
+            };
+            await ctx.close();
+          }
+
+          // Rules in German (verify gSound has NO Reduced motion / weniger Bewegung)
+          {
+            const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
+            const page = await ctx.newPage();
+            const sid = `rev4-de-rules-${Date.now()}`;
+            await page.goto(`${base}/index.html?sessionID=${sid}&rgs_url=${encodeURIComponent(base)}&lang=de&currency=EUR&nosplash=1`, { waitUntil: 'load' });
+            await page.waitForFunction(() => window.__exp06?.state && !document.getElementById('app').classList.contains('booting'), { timeout: 25000 });
+            await page.click('#btnMenu');
+            await page.waitForSelector('button[data-a="rules"]', { timeout: 8000 });
+            await page.click('button[data-a="rules"]');
+            await page.waitForSelector('#modal:not([hidden])', { timeout: 8000 });
+            const rulesDe = await page.locator('#modal').innerText();
+            await page.screenshot({ path: `${OUT}/ui-de-rules.jpg`, type: 'jpeg', quality: 85 });
+            uiChecks.rulesDe = {
+              hasReducedMotionLeak: /weniger bewegung|animationen reduzieren|reduced motion/i.test(rulesDe),
+              hasFreeDropLeak: /gratis-drop|free drop/i.test(rulesDe),
+              hasKeyLeak: /schlüssel/i.test(rulesDe),
+              hasMusikEffekte: /musik/i.test(rulesDe) && /effekte/i.test(rulesDe),
+            };
+            await ctx.close();
+          }
+
+          // 400x225 Base HUD & Big Win (R3-04!) + 1920 Big Win + 425 Big Win
+          const bwBook = (await post('/__qa/find', { mode: 'BASE', minX: 25, maxX: 60, noBonus: true })).bookId;
+          for (const vp of [{ name: '400x225', w: 400, h: 225 }, { name: '1920x1080', w: 1920, h: 1080 }, { name: '425x812', w: 425, h: 812 }]) {
+            const ctx = await browser.newContext({ viewport: { width: vp.w, height: vp.h }, deviceScaleFactor: 1 });
+            const page = await ctx.newPage();
+            const sid = `rev4-bw-${vp.name}-${Date.now()}`;
+            await post('/__qa/balance', { sessionID: sid, amount: 5000000000 });
+            await post('/__qa/force', { sessionID: sid, mode: 'BASE', bookId: bwBook });
+            await page.goto(`${base}/index.html?sessionID=${sid}&rgs_url=${encodeURIComponent(base)}&lang=en&currency=USD&nosplash=1`, { waitUntil: 'load' });
+            await page.waitForFunction(() => window.__exp06?.state && !document.getElementById('app').classList.contains('booting'), { timeout: 25000 });
+            await page.waitForTimeout(300);
+            if (vp.name === '400x225') {
+              await page.screenshot({ path: `${OUT}/ui-400-base.jpg`, type: 'jpeg', quality: 90 });
+              uiChecks.base400 = await page.evaluate(() => {
+                const sm = document.querySelector('#btnModes small');
+                const l2 = document.querySelector('#title .l2');
+                const smR = sm?.getBoundingClientRect();
+                const l2R = l2?.getBoundingClientRect();
+                return {
+                  modesSmallText: sm?.textContent?.trim(),
+                  modesSmallClipPx: sm ? Math.max(0, sm.scrollWidth - sm.clientWidth) : -1,
+                  modesSmallRight: smR ? +smR.right.toFixed(1) : null,
+                  titleL2Right: l2R ? +l2R.right.toFixed(1) : null,
+                  vw: innerWidth, vh: innerHeight,
+                };
+              });
+            }
+            await page.click('#btnSpin');
+            await page.waitForSelector('#overlay:not([hidden]) .bw', { timeout: 15000 });
+            await page.waitForTimeout(600);
+            await page.screenshot({ path: `${OUT}/ui-${vp.name}-bigwin.jpg`, type: 'jpeg', quality: 90 });
+            uiChecks[`bigwin_${vp.name}`] = await page.evaluate(() => {
+              const bw = document.querySelector('#overlay .bw');
+              const amt = document.getElementById('bwAmt');
+              const sub = document.querySelector('#overlay .bw .sub');
+              const bwR = bw?.getBoundingClientRect();
+              const amtR = amt?.getBoundingClientRect();
+              const subR = sub?.getBoundingClientRect();
+              return {
+                amtText: amt?.textContent?.trim(),
+                amtCenterRelY: bwR && amtR ? +(((amtR.top + amtR.height / 2 - bwR.top) / bwR.height) * 100).toFixed(2) : null,
+                subTop: subR ? +subR.top.toFixed(1) : null,
+                subBottom: subR ? +subR.bottom.toFixed(1) : null,
+                subBottomPctVh: subR ? +((subR.bottom / innerHeight) * 100).toFixed(2) : null,
+                subInsideViewport: subR ? (subR.top >= 0 && subR.bottom <= innerHeight && subR.left >= 0 && subR.right <= innerWidth) : false,
+                vw: innerWidth, vh: innerHeight,
+              };
+            });
+            await ctx.close();
+          }
+
+          // 6-viewport Occlusion in Chromium
+          const occResults = [];
+          for (const [w, h] of [[2560, 1440], [1920, 1080], [1024, 576], [800, 450], [400, 225], [425, 812]]) {
+            const ctx = await browser.newContext({ viewport: { width: w, height: h }, deviceScaleFactor: 1 });
+            const page = await ctx.newPage();
+            await page.goto(`${base}/index.html?sessionID=rev4-occ-${w}x${h}&rgs_url=${encodeURIComponent(base)}&lang=en&currency=USD&nosplash=1`, { waitUntil: 'load' });
+            await page.waitForFunction(() => window.__exp06?.state && !document.getElementById('app').classList.contains('booting') && document.querySelectorAll('#board .sym').length === 25, { timeout: 25000 });
+            await page.waitForTimeout(250);
+            const r = await page.evaluate(() => {
+              const cells = [...document.querySelectorAll('#board .sym')].map(el => el.getBoundingClientRect()).filter(r => r.width > 1 && r.height > 1);
+              const obsSels = ['#hudBar', '#btnSpin', '#btnModes', '#btnMenu', '#btnSound', '#btnAuto', '#btnTurbo', '#betDown', '#betUp', '#title', '#heroWrap'];
+              let maxOv = 0, cols = 0;
+              for (const sel of obsSels) {
+                const el = document.querySelector(sel);
+                if (!el || el.offsetParent === null) continue;
+                const r2 = el.getBoundingClientRect();
+                if (r2.width <= 0 || r2.height <= 0) continue;
+                for (const c of cells) {
+                  const ox = Math.max(0, Math.min(c.right, r2.right) - Math.max(c.left, r2.left));
+                  const oy = Math.max(0, Math.min(c.bottom, r2.bottom) - Math.max(c.top, r2.top));
+                  if (ox > 0.5 && oy > 0.5) { cols++; maxOv = Math.max(maxOv, Math.min(ox, oy)); }
+                }
+              }
+              return { visibleCells: cells.length, collisions: cols, maxOverlapPx: +maxOv.toFixed(2) };
+            });
+            occResults.push({ viewport: `${w}x${h}`, ...r, pass: r.visibleCells === 25 && r.collisions === 0 });
+            await ctx.close();
+          }
+
+          // Part D1: Cold-Spin Chrome CDP Trace (0ms warmup, +200ms after .booting!)
+          const WORK_EVENTS = new Set(['FireAnimationFrame', 'AnimationFrame', 'TimerFire', 'FunctionCall', 'EvaluateScript', 'RunMicrotasks', 'MinorGC', 'MajorGC', 'UpdateLayoutTree', 'Layout', 'Paint', 'EventDispatch']);
+          function parseTrace(evts) {
+            const mt = evts.find(e => e.name === 'thread_name' && e.args?.name === 'CrRendererMain');
+            const ints = [];
+            for (const e of evts) {
+              if (mt && (e.pid !== mt.pid || e.tid !== mt.tid)) continue;
+              if (e.ph === 'X' && e.dur > 0 && WORK_EVENTS.has(e.name)) ints.push([e.ts, e.ts + e.dur]);
+            }
+            if (!ints.length) return { p95: 0, maxTask: 0, jsLt: 0 };
+            ints.sort((a, b) => a[0] - b[0]);
+            const merged = [];
+            let [cs, ce] = ints[0];
+            for (let i = 1; i < ints.length; i++) {
+              const [s, e] = ints[i];
+              if (s <= ce) { if (e > ce) ce = e; } else { merged.push([cs, ce]); cs = s; ce = e; }
+            }
+            merged.push([cs, ce]);
+            const origin = merged[0][0], F = 16666.667, buckets = new Map();
+            let jsLt = 0, maxTask = 0;
+            for (const [s, e] of merged) {
+              const d = (e - s) / 1000;
+              if (d > maxTask) maxTask = d;
+              if (d > 50) jsLt++;
+              for (let b = Math.floor((s - origin) / F); b <= Math.floor((e - origin) / F); b++) {
+                const bs = origin + b * F, be = bs + F;
+                const ov = Math.max(0, Math.min(e, be) - Math.max(s, bs));
+                if (ov > 0) buckets.set(b, (buckets.get(b) || 0) + ov / 1000);
+              }
+            }
+            const vals = [...buckets.values()].map(v => Math.min(16.67, v)).sort((a, b) => a - b);
+            const p95 = vals[Math.min(vals.length - 1, Math.floor(0.95 * (vals.length - 1)))];
+            return { p95: +p95.toFixed(2), maxTask: +maxTask.toFixed(2), jsLt, buckets: vals.length };
+          }
+          const traceRes = [];
+          for (const sc of [
+            { name: 'cold_1920x1080_normal', w: 1920, h: 1080, dpr: 1, bonus: false },
+            { name: 'cold_2560x1440@2_bonus', w: 2560, h: 1440, dpr: 2, bonus: true },
+            { name: 'cold_400x225_normal', w: 400, h: 225, dpr: 1, bonus: false },
+          ]) {
+            const ctx = await browser.newContext({ viewport: { width: sc.w, height: sc.h }, deviceScaleFactor: sc.dpr });
+            const page = await ctx.newPage();
+            const sid = `rev4-tr-${sc.name}-${Date.now()}`;
+            await post('/__qa/balance', { sessionID: sid, amount: 5000000000 });
+            await page.goto(`${base}/index.html?sessionID=${sid}&rgs_url=${encodeURIComponent(base)}&lang=en&currency=USD&nosplash=1`, { waitUntil: 'load' });
+            await page.waitForFunction(() => window.__exp06?.state && !document.getElementById('app').classList.contains('booting'), { timeout: 25000 });
+            await page.waitForTimeout(200); // TRUE cold first spin!
+            const cdp = await ctx.newCDPSession(page);
+            const chunks = [];
+            cdp.on('Tracing.dataCollected', d => { if (d.value) chunks.push(...d.value); });
+            await cdp.send('Tracing.start', { categories: 'devtools.timeline,blink.user_timing,v8.execute', options: 'sampling-frequency=10000' });
+            if (sc.bonus) {
+              await page.click('#btnModes');
+              await page.waitForSelector('.mode[data-m="HALO_AWAKENING"]', { timeout: 8000 });
+              await page.click('.mode[data-m="HALO_AWAKENING"]');
+              await page.waitForSelector('button[data-a="ok"]', { timeout: 8000 });
+              await page.click('button[data-a="ok"]');
+              await page.waitForTimeout(4500);
+            } else {
+              await page.click('#btnSpin');
+              await page.waitForTimeout(3500);
+            }
+            const done = new Promise(r => cdp.once('Tracing.tracingComplete', r));
+            await cdp.send('Tracing.end');
+            await done;
+            const st = parseTrace(chunks);
+            traceRes.push({ scenario: sc.name, ...st, pass: st.p95 <= 8.0 && st.jsLt === 0 });
+            await ctx.close();
+          }
+
+          // Part D2: Independent Pixel Density on 2560x1440@2 and 425x812@2 (animated states: splash poster, idle, bigwin, bonus)
+          const skin = JSON.parse(readFileSync('code/skins/halo-mischief/skin.json', 'utf8'));
+          const pdChecks = [];
+          for (const vp of [{ name: '2560x1440@2', w: 2560, h: 1440, dpr: 2 }, { name: '425x812@2', w: 425, h: 812, dpr: 2 }]) {
+            const ctx = await browser.newContext({ viewport: { width: vp.w, height: vp.h }, deviceScaleFactor: vp.dpr });
+            const page = await ctx.newPage();
+            const sid = `rev4-pd-${vp.name}-${Date.now()}`;
+            await post('/__qa/balance', { sessionID: sid, amount: 5000000000 });
+            await post('/__qa/force', { sessionID: sid, mode: 'BASE', bookId: bwBook });
+            await page.goto(`${base}/index.html?sessionID=${sid}&rgs_url=${encodeURIComponent(base)}&lang=en&currency=USD&splash=1`, { waitUntil: 'load' });
+            await page.waitForTimeout(400);
+            const measureDomAndGl = async (stateLabel) => {
+              const items = await page.evaluate(({ dpr, skinRig }) => {
+                const out = [];
+                for (const img of document.querySelectorAll('img')) {
+                  const cs = getComputedStyle(img);
+                  if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) < 0.05) continue;
+                  const r = img.getBoundingClientRect();
+                  if (r.width < 2 || r.height < 2 || !img.naturalWidth) continue;
+                  const physW = r.width * dpr, physH = r.height * dpr;
+                  const ratio = Math.min(img.naturalWidth / physW, img.naturalHeight / physH);
+                  out.push({ kind: 'img', src: img.getAttribute('src'), nat: [img.naturalWidth, img.naturalHeight], phys: [Math.round(physW), Math.round(physH)], ratio: +ratio.toFixed(3) });
+                }
+                const dbg = window.__exp06?.heroRig?.();
+                const hw = document.getElementById('heroWrap');
+                if (dbg?.forms && hw && getComputedStyle(hw).display !== 'none') {
+                  const hr = hw.getBoundingClientRect();
+                  for (const fk of ['angel', 'devil']) {
+                    const td = dbg.forms[fk]?.texDims || {};
+                    const rigDef = fk === 'angel' ? skinRig.heroine : skinRig.heroineBonus;
+                    const boxMap = {};
+                    for (const l of rigDef.layers || []) boxMap[l.src] = l.box;
+                    for (const [src, [tw, th]] of Object.entries(td)) {
+                      const bx = boxMap[src];
+                      const pw = bx ? hr.width * bx[2] * dpr : hr.width * dpr;
+                      const ph = bx ? hr.height * bx[3] * dpr : hr.height * dpr;
+                      if (pw > 2 && ph > 2) {
+                        const ratio = Math.min(tw / pw, th / ph);
+                        out.push({ kind: 'webgl', src, nat: [tw, th], phys: [Math.round(pw), Math.round(ph)], ratio: +ratio.toFixed(3) });
+                      }
+                    }
+                  }
+                }
+                return out;
+              }, { dpr: vp.dpr, skinRig: skin.assets.heroineRig });
+              const worst = items.length ? Math.min(...items.map(x => x.ratio)) : 1;
+              const fails = items.filter(x => x.ratio < 1.0);
+              pdChecks.push({ viewport: vp.name, state: stateLabel, count: items.length, worstRatio: worst, failCount: fails.length, fails: fails.slice(0, 5) });
+            };
+            await measureDomAndGl('splash_poster');
+            await page.click('#splashPlay').catch(() => {});
+            await page.waitForFunction(() => !document.getElementById('app').classList.contains('booting'), { timeout: 25000 });
+            await page.waitForTimeout(400);
+            await measureDomAndGl('base_idle');
+            await page.click('#btnSpin');
+            await page.waitForSelector('#overlay:not([hidden]) .bw', { timeout: 15000 });
+            await page.waitForTimeout(450);
+            await measureDomAndGl('bigwin_peak');
+            await page.click('#overlay').catch(() => {});
+            await page.waitForFunction(() => !window.__exp06?.state?.busy, { timeout: 20000 }).catch(() => {});
+            await page.click('#btnModes');
+            await page.waitForSelector('.mode[data-m="HALO_AWAKENING"]', { timeout: 8000 });
+            await page.click('.mode[data-m="HALO_AWAKENING"]');
+            await page.waitForSelector('button[data-a="ok"]', { timeout: 8000 });
+            await page.click('button[data-a="ok"]');
+            await page.waitForSelector('#overlay:not([hidden]) .intro', { timeout: 15000 });
+            await page.waitForTimeout(350);
+            await measureDomAndGl('bonus_intro');
+            await page.click('#overlay').catch(() => {});
+            await page.waitForFunction(() => document.getElementById('app').classList.contains('bonus') && document.getElementById('overlay').hidden, { timeout: 15000 }).catch(() => {});
+            await page.waitForTimeout(500);
+            await measureDomAndGl('bonus_play');
+            await ctx.close();
+          }
+          await browser.close();
+
+          // Part D3: 3x Cold WebKit TTI + pre-menu transfer MB
+          const wkTti = [];
+          const wkBrowser = await webkit.launch({ headless: true });
+          for (let run = 1; run <= 3; run++) {
+            const ctx = await wkBrowser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
+            const page = await ctx.newPage();
+            let bytes = 0;
+            page.on('response', async res => {
+              try {
+                const cl = Number(res.headers()['content-length'] || 0);
+                if (cl > 0) bytes += cl;
+                else { const b = await res.body().catch(() => null); if (b) bytes += b.length; }
+              } catch {}
+            });
+            const t0 = Date.now();
+            await page.goto(`${base}/index.html?sessionID=rev4-tti-${run}-${Date.now()}&rgs_url=${encodeURIComponent(base)}&lang=en&currency=USD&nosplash=1`, { waitUntil: 'load' });
+            await page.waitForFunction(() => window.__exp06?.state && !document.getElementById('app').classList.contains('booting'), { timeout: 25000 });
+            const ttiMs = Date.now() - t0;
+            wkTti.push({ run, ttiMs, transferMB: +(bytes / 1048576).toFixed(2), pass: ttiMs <= 5000 && bytes / 1048576 <= 15.0 });
+            await ctx.close();
+          }
+          await wkBrowser.close();
+
+          await post('/__qa/shutdown', {}).catch(() => {});
+          srv.kill('SIGTERM');
+
+          const report = {
+            roundsCr, roundsWk, hostile, uiChecks, occResults, traceRes, pdChecks, wkTti,
+            summary: {
+              roundsPass: roundsCr.pass && roundsWk.pass,
+              hostileDeLocalized: /Der Spielserver/i.test(hostile.timeoutDeBet.fullText) && !/The game server/i.test(hostile.timeoutDeBet.fullText) && hostile.timeoutDeBet.noDebit,
+              hostileArLocalized: hostile.timeoutArBet.dir === 'rtl' && /خادم اللعبة/.test(hostile.timeoutArBet.fullText) && hostile.timeoutArBet.noDebit,
+              bigwin400SubInside: uiChecks.bigwin_400x225.subInsideViewport,
+              occAllPass: occResults.every(x => x.pass),
+              traceAllPass: traceRes.every(x => x.pass),
+              pdWorstRatio: Math.min(...pdChecks.map(x => x.worstRatio)),
+              pdTotalFails: pdChecks.reduce((s, x) => s + x.failCount, 0),
+              wkTtiAllPass: wkTti.every(x => x.pass),
+            },
+          };
+          writeFileSync(`${OUT}/browser-hostile-perf.json`, JSON.stringify(report, null, 2) + '\n');
+          console.log('BROWSER_AUDIT_SUMMARY', JSON.stringify(report.summary));
+          JS
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rev4-browser-hostile-perf
+          path: ci-results/rev4_browser_hostile_perf/
+          retention-days: 3
+
+  rev4_safari_macos:
+    name: Rev4 · macOS WebKit (20 rounds, 200% edges, 400x225, sparse mac-check)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Unpack snapshot + base math
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p .snap .base
+          gh release download "${{ inputs.snapshot }}" --repo "${{ github.repository }}" --pattern "*.tar.zst" --dir .snap
+          tar --zstd -xf .snap/*.tar.zst
+          rm -rf .snap
+          if [ ! -d "artifacts/math/fast-mobile-premium" ]; then
+            gh release download "${{ env.BASE_SNAPSHOT }}" --repo "${{ github.repository }}" --pattern "*.tar.zst" --dir .base
+            tar --zstd -xf .base/*.tar.zst artifacts/math/fast-mobile-premium assets/owner-final
+            rm -rf .base
+          fi
+          find . -maxdepth 6 -name '._*' -delete 2>/dev/null || true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-exp06-v1
+      - run: python3 -m pip install --quiet zstandard pillow numpy
+      - uses: actions/cache@v4
+        with:
+          path: |
+            .ci-pw
+            ~/Library/Caches/ms-playwright
+          key: ${{ runner.os }}-playwright-latest-v2
+      - run: |
+          mkdir -p .ci-pw
+          if [ ! -d ".ci-pw/node_modules/playwright" ]; then
+            npm --prefix .ci-pw init -y >/dev/null 2>&1 || true
+            npm --prefix .ci-pw install --no-audit --no-fund playwright playwright-core
+          fi
+          npx --prefix .ci-pw playwright install chromium webkit
+          ln -sfn "${{ github.workspace }}/.ci-pw/node_modules" "${{ github.workspace }}/node_modules"
+
+      - name: Build & Run macOS WebKit + Sparse mac-check Audit
+        env:
+          NODE_PATH: ${{ github.workspace }}/.ci-pw/node_modules
+        run: |
+          mkdir -p ci-results/rev4_safari_macos
+          (cd code && npm run build)
+
+          # 1. Sparse-copy verification of qa/gpu/mac-check.sh --dryRun true (DELIVERY/FINAL/frontend.zip + qa/gpu/ ONLY)
+          mkdir -p .tmp/sparse-test/DELIVERY/FINAL .tmp/sparse-test/qa
+          (cd build/dist-1.8.3 && zip -qr ../../.tmp/sparse-test/DELIVERY/FINAL/frontend.zip .)
+          cp -R qa/gpu .tmp/sparse-test/qa/gpu
+          (cd .tmp/sparse-test && bash qa/gpu/mac-check.sh --dryRun true --out ../../ci-results/rev4_safari_macos/sparse-mac-report.json)
+
+          # 2. Independent macOS WebKit: 20 rounds + 6-viewport occlusion + 400x225 Big Win + 200% edges
+          node - <<'JS'
+          import { spawn, execFileSync } from 'node:child_process';
+          import { writeFileSync } from 'node:fs';
+          import { createRequire } from 'node:module';
+          const require = createRequire(import.meta.url);
+          const { webkit } = require('playwright');
+
+          const OUT = 'ci-results/rev4_safari_macos';
+          const port = 5628;
+          const srv = spawn(process.execPath, [
+            'code/scripts/mock-rgs-server.mjs',
+            '--math', 'artifacts/math/fast-mobile-premium',
+            '--static', 'build/dist-1.8.3',
+            '--port', String(port),
+            '--modes', 'BASE,HALO_AWAKENING',
+          ], { stdio: ['ignore', 'pipe', 'pipe'] });
+          const base = `http://127.0.0.1:${port}`;
+          for (let i = 0; i < 120; i++) {
+            try { const r = await fetch(`${base}/health`); if (r.ok) break; } catch {}
+            await new Promise(r => setTimeout(r, 250));
+          }
+          const post = (p, b) => fetch(`${base}${p}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) }).then(r => r.json());
+          const fmtMicro = (m) => '$' + (m / 1e6).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+          const browser = await webkit.launch({ headless: true });
+
+          // 20 rounds on macOS WebKit Apple GPU
+          let balMismatches = 0;
+          const errs = [];
+          const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 2 });
+          const page = await ctx.newPage();
+          page.on('console', m => { if (m.type() === 'error') errs.push(m.text()); });
+          page.on('pageerror', e => errs.push(String(e)));
+          const sid = `rev4-macwk-${Date.now()}`;
+          await post('/__qa/balance', { sessionID: sid, amount: 5000000000 });
+          await page.goto(`${base}/index.html?sessionID=${sid}&rgs_url=${encodeURIComponent(base)}&lang=en&currency=USD&nosplash=1`, { waitUntil: 'load' });
+          await page.waitForFunction(() => window.__exp06?.state && !document.getElementById('app').classList.contains('booting'), { timeout: 25000 });
+          const renderer = await page.evaluate(() => {
+            const c = document.createElement('canvas'), g = c.getContext('webgl');
+            const e = g && g.getExtension('WEBGL_debug_renderer_info');
+            return e ? g.getParameter(e.UNMASKED_RENDERER_WEBGL) : (g ? g.getParameter(g.RENDERER) : 'none');
+          });
+          // Capture 200% zoom DPR2 edges shot (Angel + symbols)
+          await page.waitForTimeout(400);
+          await page.screenshot({ path: `${OUT}/macos-wk-dpr2-base.png` });
+          await page.click('#btnTurbo');
+          await page.evaluate(() => {
+            window.__f = { samples: 0, bad: [] };
+            const rx = /^\$(?:0|[1-9][0-9]{0,2}(?:,[0-9]{3})*)\.[0-9]{2}$/;
+            window.__fi = setInterval(() => {
+              for (const id of ['balance', 'win', 'bet', 'bwAmt', 'fsWin']) {
+                const el = document.getElementById(id);
+                if (!el || el.offsetParent === null) continue;
+                const t = (el.textContent || '').trim();
+                if (!t.startsWith('$')) continue;
+                window.__f.samples++;
+                if (!rx.test(t) && window.__f.bad.length < 15) window.__f.bad.push({ id, t });
+              }
+            }, 50);
+          });
+          for (let r = 0; r < 20; r++) {
+            if (r === 10) {
+              await page.click('#btnModes');
+              await page.waitForSelector('.mode[data-m="HALO_AWAKENING"]', { timeout: 8000 });
+              await page.click('.mode[data-m="HALO_AWAKENING"]');
+              await page.waitForSelector('button[data-a="ok"]', { timeout: 8000 });
+              await page.click('button[data-a="ok"]');
+            } else {
+              await page.click('#btnSpin');
+            }
+            const dl = Date.now() + 90000;
+            while (Date.now() < dl) {
+              const st = await page.evaluate(() => {
+                const ov = document.getElementById('overlay');
+                if (ov && !ov.hidden) { ov.click(); return { busy: true }; }
+                if (window.__exp06?.state?.busy) { document.getElementById('btnSpin')?.click(); return { busy: true }; }
+                return { busy: false };
+              });
+              if (!st.busy) break;
+              await page.waitForTimeout(180);
+            }
+            await page.waitForTimeout(120);
+            const snap = await post('/__qa/snapshot', { sessionID: sid });
+            const domBal = (await page.locator('#balance').innerText()).trim();
+            if (domBal !== fmtMicro(snap.balance)) balMismatches++;
+          }
+          const fmt = await page.evaluate(() => { clearInterval(window.__fi); return window.__f; });
+          await ctx.close();
+
+          // 6-viewport occlusion + 400x225 Big Win in macOS WebKit
+          const occ = [];
+          for (const [w, h] of [[2560, 1440], [1920, 1080], [1024, 576], [800, 450], [400, 225], [425, 812]]) {
+            const c2 = await browser.newContext({ viewport: { width: w, height: h }, deviceScaleFactor: 1 });
+            const p2 = await c2.newPage();
+            await p2.goto(`${base}/index.html?sessionID=rev4-macocc-${w}x${h}&rgs_url=${encodeURIComponent(base)}&lang=en&currency=USD&nosplash=1`, { waitUntil: 'load' });
+            await p2.waitForFunction(() => window.__exp06?.state && !document.getElementById('app').classList.contains('booting') && document.querySelectorAll('#board .sym').length === 25, { timeout: 25000 });
+            await p2.waitForTimeout(250);
+            if (w === 400) await p2.screenshot({ path: `${OUT}/macos-wk-400x225-base.jpg`, type: 'jpeg', quality: 90 });
+            if (w === 425) await p2.screenshot({ path: `${OUT}/macos-wk-425x812.jpg`, type: 'jpeg', quality: 88 });
+            const r = await p2.evaluate(() => {
+              const cells = [...document.querySelectorAll('#board .sym')].map(el => el.getBoundingClientRect()).filter(r => r.width > 1 && r.height > 1);
+              let cols = 0;
+              for (const sel of ['#hudBar', '#btnSpin', '#btnModes', '#btnMenu', '#btnSound', '#btnAuto', '#btnTurbo', '#betDown', '#betUp', '#title', '#heroWrap']) {
+                const el = document.querySelector(sel);
+                if (!el || el.offsetParent === null) continue;
+                const r2 = el.getBoundingClientRect();
+                for (const c of cells) {
+                  if (Math.min(c.right, r2.right) - Math.max(c.left, r2.left) > 0.5 && Math.min(c.bottom, r2.bottom) - Math.max(c.top, r2.top) > 0.5) cols++;
+                }
+              }
+              return { visibleCells: cells.length, collisions: cols };
+            });
+            occ.push({ viewport: `${w}x${h}`, ...r, pass: r.visibleCells === 25 && r.collisions === 0 });
+            await c2.close();
+          }
+
+          // 400x225 Big Win in macOS WebKit
+          const bwBook = (await post('/__qa/find', { mode: 'BASE', minX: 25, maxX: 60, noBonus: true })).bookId;
+          const c3 = await browser.newContext({ viewport: { width: 400, height: 225 }, deviceScaleFactor: 2 });
+          const p3 = await c3.newPage();
+          const bwsid = `rev4-macbw-${Date.now()}`;
+          await post('/__qa/balance', { sessionID: bwsid, amount: 5000000000 });
+          await post('/__qa/force', { sessionID: bwsid, mode: 'BASE', bookId: bwBook });
+          await p3.goto(`${base}/index.html?sessionID=${bwsid}&rgs_url=${encodeURIComponent(base)}&lang=en&currency=USD&nosplash=1`, { waitUntil: 'load' });
+          await p3.waitForFunction(() => window.__exp06?.state && !document.getElementById('app').classList.contains('booting'), { timeout: 25000 });
+          await p3.click('#btnSpin');
+          await p3.waitForSelector('#overlay:not([hidden]) .bw', { timeout: 15000 });
+          await p3.waitForTimeout(550);
+          await p3.screenshot({ path: `${OUT}/macos-wk-400x225-bigwin.jpg`, type: 'jpeg', quality: 90 });
+          const bw400 = await p3.evaluate(() => {
+            const sub = document.querySelector('#overlay .bw .sub')?.getBoundingClientRect();
+            return { subBottom: sub ? +sub.bottom.toFixed(1) : null, inside: sub ? (sub.top >= 0 && sub.bottom <= innerHeight) : false, vh: innerHeight };
+          });
+          await c3.close();
+          await browser.close();
+
+          // Crop 200% nearest-neighbor WebKit edges proof from DPR2 base screenshot
+          execFileSync('python3', ['-c', `
+          from PIL import Image
+          im = Image.open(${JSON.stringify(OUT + '/macos-wk-dpr2-base.png')})
+          w, h = im.size
+          hero = im.crop((int(w*0.04), int(h*0.06), int(w*0.28), int(h*0.62)))
+          syms = im.crop((int(w*0.37), int(h*0.18), int(w*0.62), int(h*0.56)))
+          h2 = hero.resize((hero.width*2, hero.height*2), Image.Resampling.NEAREST)
+          s2 = syms.resize((syms.width*2, syms.height*2), Image.Resampling.NEAREST)
+          canvas = Image.new('RGB', (h2.width + s2.width + 24, max(h2.height, s2.height) + 24), (20, 12, 34))
+          canvas.paste(h2, (8, 8))
+          canvas.paste(s2, (h2.width + 16, 8))
+          canvas.save(${JSON.stringify(OUT + '/macos-webkit-edges-200.png')})
+          `]);
+
+          await post('/__qa/shutdown', {}).catch(() => {});
+          srv.kill('SIGTERM');
+
+          const rep = { renderer, rounds: 20, balMismatches, moneySamples: fmt.samples, badMoneyFormats: fmt.bad, consoleErrors: errs, occ, bw400, pass: balMismatches === 0 && fmt.bad.length === 0 && errs.length === 0 && occ.every(x => x.pass) && bw400.inside };
+          writeFileSync(`${OUT}/macos-webkit-audit.json`, JSON.stringify(rep, null, 2) + '\n');
+          console.log('MACOS_WEBKIT_AUDIT', JSON.stringify({ renderer, balMismatches, moneySamples: fmt.samples, badMoney: fmt.bad.length, errs: errs.length, occPass: occ.every(x => x.pass), bw400 }));
+          JS
+          rm -f ci-results/rev4_safari_macos/macos-wk-dpr2-base.png
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rev4-safari-macos
+          path: ci-results/rev4_safari_macos/
+          retention-days: 3
