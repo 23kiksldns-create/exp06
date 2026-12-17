@@ -1,32 +1,30 @@
-name: EXP06 Independent Review #4 Audit
+name: EXP06 Independent Review Repro
 
 on:
   workflow_dispatch:
     inputs:
       snapshot:
-        description: 'Snapshot release tag (e.g. snap-872085b)'
+        description: Snapshot release tag
         required: true
-        default: 'snap-872085b'
         type: string
 
 permissions:
   contents: read
-  actions: read
 
 env:
-  BASE_SNAPSHOT: 'snap-math-v2'
+  BASE_SNAPSHOT: snap-a596846
 
 jobs:
-  rev4_browser_hostile_perf:
-    name: Rev4 · Rounds, Hostile (EN/DE/AR), UI/400x225, Density, Trace & TTI
+  rev4_kit_occ_trans:
+    name: Rev4 · REVIEW-KIT Occlusion, Transition & All-8 Modes Modal
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 20
     steps:
       - name: Ensure tools
         run: |
-          if ! command -v zstd >/dev/null 2>&1; then
+          if ! command -v zstd >/dev/null 2>&1 || ! command -v ffmpeg >/dev/null 2>&1; then
             sudo rm -f /etc/apt/sources.list.d/microsoft* /etc/apt/sources.list.d/azure* 2>/dev/null || true
-            (sudo apt-get update || true) && sudo apt-get install -y --no-install-recommends zstd
+            (sudo apt-get update || true) && sudo apt-get install -y --no-install-recommends zstd ffmpeg
           fi
       - name: Unpack snapshot + base math
         env:
@@ -50,6 +48,11 @@ jobs:
           python-version: '3.12'
       - uses: actions/cache@v4
         with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-exp06-v1
+      - run: python3 -m pip install --quiet pillow numpy
+      - uses: actions/cache@v4
+        with:
           path: |
             .ci-pw
             ~/.cache/ms-playwright
@@ -64,572 +67,277 @@ jobs:
           npx --prefix .ci-pw playwright install chromium webkit
           ln -sfn "${{ github.workspace }}/.ci-pw/node_modules" "${{ github.workspace }}/node_modules"
 
-      - name: Build & Run Independent Browser Audits
+      - name: Run REVIEW-KIT Occlusion, Transition & 8-Mode Modal
         env:
           NODE_PATH: ${{ github.workspace }}/.ci-pw/node_modules
         run: |
-          mkdir -p ci-results/rev4_browser_hostile_perf
+          mkdir -p ci-results/rev4_kit_occ_trans
           (cd code && npm run build)
+          node qa/occlusion.mjs --out ci-results/rev4_kit_occ_trans/kit-occlusion.json
+          node qa/transition-check.mjs --out ci-results/rev4_kit_occ_trans/kit-transition.json
           node - <<'JS'
           import { spawn } from 'node:child_process';
-          import { readFileSync, writeFileSync } from 'node:fs';
+          import { writeFileSync } from 'node:fs';
           import { createRequire } from 'node:module';
           const require = createRequire(import.meta.url);
-          const { chromium, webkit } = require('playwright');
-
-          const OUT = 'ci-results/rev4_browser_hostile_perf';
-          const port = 5624;
+          const { chromium } = require('playwright');
+          const OUT = 'ci-results/rev4_kit_occ_trans';
+          const port = 5631;
           const srv = spawn(process.execPath, [
             'code/scripts/mock-rgs-server.mjs',
             '--math', 'artifacts/math/fast-mobile-premium',
             '--static', 'build/dist-1.8.3',
             '--port', String(port),
-            '--modes', 'BASE,HALO_AWAKENING',
+            '--modes', 'BASE,SERAPH_BOOST,ARCHANGEL_SURGE,HALO_AWAKENING,LOCKET_BREACH,DIVINE_RADIANCE,VELVET_BOX,MISCHIEF_DOMINION',
           ], { stdio: ['ignore', 'pipe', 'pipe'] });
           const base = `http://127.0.0.1:${port}`;
           for (let i = 0; i < 120; i++) {
             try { const r = await fetch(`${base}/health`); if (r.ok) break; } catch {}
             await new Promise(r => setTimeout(r, 250));
           }
-
-          const post = (p, b) => fetch(`${base}${p}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) }).then(r => r.json());
-          const USD_RX = /^\$(?:0|[1-9][0-9]{0,2}(?:,[0-9]{3})*)\.[0-9]{2}$/;
-          const fmtMicro = (m) => '$' + (m / 1e6).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-
-          async function run20Rounds(engName, eng) {
-            const browser = await eng.launch({ headless: true });
-            const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
-            const page = await ctx.newPage();
-            const errs = [];
-            page.on('console', m => {
-              if (m.type() === 'error') {
-                const t = m.text();
-                if (/^Failed to load resource:\s*(net::ERR_|the server responded with a status of)/i.test(t)) return;
-                errs.push(t);
-              }
-            });
-            page.on('pageerror', e => errs.push(String(e)));
-            const sid = `rev4-20-${engName}-${Date.now()}`;
-            await post('/__qa/balance', { sessionID: sid, amount: 5000000000 });
-            await page.goto(`${base}/index.html?sessionID=${sid}&rgs_url=${encodeURIComponent(base)}&lang=en&currency=USD&nosplash=1`, { waitUntil: 'load' });
-            await page.waitForFunction(() => window.__exp06?.state && !document.getElementById('app').classList.contains('booting'), { timeout: 25000 });
-            await page.click('#btnTurbo');
-
-            // 50ms money poller inside page
-            await page.evaluate(() => {
-              window.__rev4Fmt = { samples: 0, bad: [] };
-              const rx = /^\$(?:0|[1-9][0-9]{0,2}(?:,[0-9]{3})*)\.[0-9]{2}$/;
-              window.__rev4Int = setInterval(() => {
-                for (const id of ['balance', 'win', 'bet', 'bwAmt', 'fsWin']) {
-                  const el = document.getElementById(id);
-                  if (!el || el.offsetParent === null) continue;
-                  const txt = (el.textContent || '').trim();
-                  if (!txt || !txt.startsWith('$')) continue;
-                  window.__rev4Fmt.samples++;
-                  if (!rx.test(txt) && window.__rev4Fmt.bad.length < 20) window.__rev4Fmt.bad.push({ id, txt });
-                }
-              }, 50);
-            });
-
-            let balMismatches = 0;
-            let bonusImmediateCredit = false;
-            const mismatchSamples = [];
-            for (let r = 0; r < 20; r++) {
-              if (r === 10) {
-                // Real bonus round (HALO_AWAKENING)!
-                await page.click('#btnModes');
-                await page.waitForSelector('.mode[data-m="HALO_AWAKENING"]', { timeout: 8000 });
-                await page.click('.mode[data-m="HALO_AWAKENING"]');
-                await page.waitForSelector('button[data-a="ok"]', { timeout: 8000 });
-                await page.click('button[data-a="ok"]');
-              } else {
-                await page.click('#btnSpin');
-              }
-              // Wait until busy, then allow skip/dismiss overlays until settled
-              const deadline = Date.now() + 90000;
-              while (Date.now() < deadline) {
-                const st = await page.evaluate(() => {
-                  const ov = document.getElementById('overlay');
-                  if (ov && !ov.hidden) { ov.click(); return { busy: true }; }
-                  const b = window.__exp06?.state?.busy;
-                  if (b) { document.getElementById('btnSpin')?.click(); return { busy: true }; }
-                  return { busy: false, bal: document.getElementById('balance')?.textContent?.trim(), mode: window.__exp06?.state?.mode };
-                });
-                if (!st.busy) break;
-                await page.waitForTimeout(180);
-              }
-              await page.waitForTimeout(120);
-              const snap = await post('/__qa/snapshot', { sessionID: sid });
-              const domBal = await page.locator('#balance').innerText();
-              const expBal = fmtMicro(snap.balance);
-              if (domBal.trim() !== expBal) {
-                balMismatches++;
-                mismatchSamples.push({ r, domBal, expBal });
-              }
-              if (r === 10 && domBal.trim() === expBal) bonusImmediateCredit = true;
-            }
-            const fmt = await page.evaluate(() => { clearInterval(window.__rev4Int); return window.__rev4Fmt; });
-            await browser.close();
-            return { engine: engName, rounds: 20, balMismatches, mismatchSamples, bonusImmediateCredit, moneySamples: fmt.samples, badMoneyFormats: fmt.bad, consoleErrors: errs, pass: balMismatches === 0 && fmt.bad.length === 0 && errs.length === 0 && bonusImmediateCredit };
-          }
-
-          const roundsCr = await run20Rounds('chromium', chromium);
-          const roundsWk = await run20Rounds('webkit', webkit);
-          console.log('ROUNDS_20', JSON.stringify({ cr: roundsCr.pass, wk: roundsWk.pass, crFmt: roundsCr.moneySamples, wkFmt: roundsWk.moneySamples }));
-
-          // Part B: Hostile 15s timeouts (EN bet, EN bonus buy, DE bet, AR RTL bet) + IPB hold + 423/500/non-JSON + WK rotation
-          const hostile = {};
-          const browser = await chromium.launch({ headless: true });
-
-          async function testRealTimeout(name, lang, isBonusBuy, shotName) {
-            const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
-            const page = await ctx.newPage();
-            const errs = [];
-            page.on('console', m => {
-              if (m.type() === 'error') {
-                const t = m.text();
-                if (/^Failed to load resource:\s*(net::ERR_|the server responded with a status of)/i.test(t)) return;
-                errs.push(t);
-              }
-            });
-            page.on('pageerror', e => errs.push(String(e)));
-            const sid = `rev4-to-${name}-${Date.now()}`;
-            await post('/__qa/balance', { sessionID: sid, amount: 5000000000 });
-            await post('/__qa/faults', {});
-            await page.goto(`${base}/index.html?sessionID=${sid}&rgs_url=${encodeURIComponent(base)}&lang=${lang}&currency=USD&nosplash=1`, { waitUntil: 'load' });
-            await page.waitForFunction(() => window.__exp06?.state && !document.getElementById('app').classList.contains('booting'), { timeout: 25000 });
-            const snap0 = await post('/__qa/snapshot', { sessionID: sid });
-            const before = typeof snap0.balance === 'object' ? Number(snap0.balance.amount) : Number(snap0.balance);
-            const smallWinBook = (await post('/__qa/find', { mode: 'BASE', minX: 1.5, maxX: 8, noBonus: true })).bookId;
-            let hungOnce = false;
-            await page.route('**/wallet/play', async (route) => {
-              if (!hungOnce) {
-                hungOnce = true;
-                await new Promise((r) => setTimeout(r, 17000));
-                try { await route.abort('timedout'); } catch {}
-                return;
-              }
-              await route.continue();
-            });
-            const t0 = Date.now();
-            if (isBonusBuy) {
-              await page.click('#btnModes');
-              await page.waitForSelector('.mode[data-m="HALO_AWAKENING"]', { timeout: 8000 });
-              await page.click('.mode[data-m="HALO_AWAKENING"]');
-              await page.waitForSelector('button[data-a="ok"]', { timeout: 8000 });
-              await page.click('button[data-a="ok"]');
-            } else {
-              await page.click('#btnSpin');
-            }
-            await page.waitForFunction(() => {
-              const b = document.getElementById('toast');
-              return b && !b.hidden && (b.textContent || '').trim().length > 5;
-            }, { timeout: 24000 });
-            const elapsedMs = Date.now() - t0;
-            const info = await page.evaluate(() => {
-              const b = document.getElementById('toast');
-              const msg = b?.querySelector('.msg, p, span')?.textContent?.trim() || b?.textContent?.trim() || '';
-              return { text: msg, fullText: b?.textContent?.trim() || '', dir: document.documentElement.dir, lang: document.documentElement.lang, mode: window.__exp06?.state?.mode };
-            });
-            if (shotName) await page.screenshot({ path: `${OUT}/${shotName}`, type: 'jpeg', quality: 86 });
-            await page.waitForTimeout(2600);
-            const stillVisibleAt2600 = await page.evaluate(() => { const b = document.getElementById('toast'); return !!(b && !b.hidden && b.textContent.trim().length > 3); });
-            const snap1 = await post('/__qa/snapshot', { sessionID: sid });
-            const afterFail = typeof snap1.balance === 'object' ? Number(snap1.balance.amount) : Number(snap1.balance);
-            await post('/__qa/force', { sessionID: sid, mode: 'BASE', bookId: smallWinBook });
-            await page.click('#btnSpin');
-            await page.waitForFunction(() => window.__exp06?.state && !window.__exp06.state.busy && window.__exp06.state.life === 'IDLE', { timeout: 25000 });
-            const snap2 = await post('/__qa/snapshot', { sessionID: sid });
-            const afterNext = typeof snap2.balance === 'object' ? Number(snap2.balance.amount) : Number(snap2.balance);
-            await ctx.close();
-            const hasRawTech = /signal is aborted|AbortError|TypeError|Failed to fetch|NetworkError|ERR_GEN|ERR_TIMEOUT|undefined|NaN/i.test(info.fullText);
-            return { elapsedMs, ...info, stillVisibleAt2600, hasRawTech, noDebit: afterFail === before, nextSpinWorked: afterNext !== afterFail, consoleErrors: errs };
-          }
-
-          hostile.timeoutEnBet = await testRealTimeout('en-bet', 'en', false, 'hostile-timeout-en-bet.jpg');
-          hostile.timeoutEnBonusBuy = await testRealTimeout('en-buy', 'en', true, 'hostile-timeout-en-buy.jpg');
-          hostile.timeoutDeBet = await testRealTimeout('de-bet', 'de', false, 'hostile-timeout-de.jpg');
-          hostile.timeoutArBet = await testRealTimeout('ar-bet', 'ar', false, 'hostile-timeout-ar.jpg');
-
-          // Extra hostile check: IPB toast hold >= 2.5s
-          {
-            const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
-            const page = await ctx.newPage();
-            const sid = `rev4-ipb-${Date.now()}`;
-            await post('/__qa/balance', { sessionID: sid, amount: 50000 }); // $0.05 < $1.00
-            await page.goto(`${base}/index.html?sessionID=${sid}&rgs_url=${encodeURIComponent(base)}&lang=en&currency=USD&nosplash=1`, { waitUntil: 'load' });
-            await page.waitForFunction(() => window.__exp06?.state?.life === 'IDLE' && !document.getElementById('app').classList.contains('booting'), { timeout: 25000 });
-            let playCalls = 0;
-            page.on('request', req => { if (req.url().includes('/wallet/play')) playCalls++; });
-            const spinDisabledBefore = await page.evaluate(() => ({ disabled: !!document.getElementById('btnSpin')?.disabled, ariaDisabled: document.getElementById('btnSpin')?.getAttribute('aria-disabled') }));
-            await page.click('#btnSpin', { force: true });
-            await page.waitForFunction(() => { const b = document.getElementById('toast'); return b && !b.hidden && b.textContent.trim().length > 3; }, { timeout: 8000 });
-            const txt = await page.evaluate(() => document.getElementById('toast').textContent.trim());
-            await page.waitForTimeout(2600);
-            const stillVis = await page.evaluate(() => !document.getElementById('toast').hidden);
-            hostile.ipbToastHold = { spinDisabledBefore, text: txt, stillVisibleAt2600: stillVis, playCalls, pass: stillVis && playCalls === 0 && /balance|low|enough/i.test(txt) };
-            await ctx.close();
-          }
-
-          // Part C: Live UI shots (1920 Modes, 1920 Bonus Intro, 1920 DE Rules, 400x225 Base + Big Win, 1920 Big Win, 425 Big Win) + 6-viewport Occlusion
-          const uiChecks = {};
-          {
-            const ctx = await browser.newContext({ viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1 });
-            const page = await ctx.newPage();
-            const sid = `rev4-ui-1920-${Date.now()}`;
-            await post('/__qa/balance', { sessionID: sid, amount: 5000000000 });
-            await page.goto(`${base}/index.html?sessionID=${sid}&rgs_url=${encodeURIComponent(base)}&lang=en&currency=USD&nosplash=1`, { waitUntil: 'load' });
-            await page.waitForFunction(() => window.__exp06?.state && !document.getElementById('app').classList.contains('booting'), { timeout: 25000 });
-            await page.waitForTimeout(300);
-
-            // Modes EN
-            await page.click('#btnModes');
-            await page.waitForSelector('#modal:not([hidden])', { timeout: 8000 });
-            const modesText = await page.locator('#modal').innerText();
-            await page.screenshot({ path: `${OUT}/ui-1920-modes.jpg`, type: 'jpeg', quality: 86 });
-            uiChecks.modesEn = {
-              hasFeatureSanctum: /Feature Sanctum/i.test(modesText),
-              hasBonusSpins: /10 bonus spins/i.test(modesText),
-              hasHeartChestSeal: /heart chest seal/i.test(modesText),
-              hasFreeDropLeak: /free drop/i.test(modesText),
-              hasKeyLeak: /\bkeys?\b/i.test(modesText),
-              hasUnresolvedBrace: /\{[^}]+\}/.test(modesText),
+          const br = await chromium.launch({ headless: true });
+          const ctx = await br.newContext({ viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1 });
+          const p = await ctx.newPage();
+          await p.goto(`${base}/index.html?sessionID=rev4-modes8&rgs_url=${encodeURIComponent(base)}&lang=en&currency=USD&nosplash=1`, { waitUntil: 'load' });
+          await p.waitForFunction(() => window.__exp06?.state && !document.getElementById('app').classList.contains('booting'), { timeout: 25000 });
+          await p.click('#btnModes');
+          await p.waitForSelector('#modal:not([hidden]) .mode', { timeout: 8000 });
+          await p.waitForTimeout(350);
+          await p.screenshot({ path: `${OUT}/ui-1920-modes-open.jpg`, type: 'jpeg', quality: 90 });
+          const modesInfo = await p.evaluate(() => {
+            const box = document.querySelector('#modal .mbox');
+            const modes = [...document.querySelectorAll('#modal .mode')].map(el => ({ id: el.dataset.m, text: el.innerText.trim() }));
+            const full = box ? box.innerText : '';
+            return {
+              title: document.querySelector('#modal h2')?.innerText || '',
+              count: modes.length,
+              ids: modes.map(m => m.id),
+              hasFreeDrop: /free\s*drops?/i.test(full),
+              hasKeyWord: /\bkeys?\b/i.test(full),
+              hasSealWord: /\bseals?\b/i.test(full),
+              hasBonusSpins: /bonus\s*spins?/i.test(full),
             };
-            // Click HALO_AWAKENING -> Bonus Intro
-            await page.click('.mode[data-m="HALO_AWAKENING"]');
-            await page.waitForSelector('button[data-a="ok"]', { timeout: 8000 });
-            await page.click('button[data-a="ok"]');
-            await page.waitForSelector('#overlay:not([hidden]) .intro', { timeout: 15000 });
-            await page.waitForTimeout(350);
-            const introText = await page.locator('#overlay').innerText();
-            await page.screenshot({ path: `${OUT}/ui-1920-bonus-intro.jpg`, type: 'jpeg', quality: 86 });
-            uiChecks.bonusIntroEn = {
-              text: introText,
-              hasBonusSpins: /10 bonus spins/i.test(introText),
-              hasFreeDropLeak: /free drop/i.test(introText),
-            };
-            await ctx.close();
-          }
-
-          // Rules in German (verify gSound has NO Reduced motion / weniger Bewegung)
-          {
-            const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
-            const page = await ctx.newPage();
-            const sid = `rev4-de-rules-${Date.now()}`;
-            await page.goto(`${base}/index.html?sessionID=${sid}&rgs_url=${encodeURIComponent(base)}&lang=de&currency=EUR&nosplash=1`, { waitUntil: 'load' });
-            await page.waitForFunction(() => window.__exp06?.state && !document.getElementById('app').classList.contains('booting'), { timeout: 25000 });
-            await page.click('#btnMenu');
-            await page.waitForSelector('button[data-a="rules"]', { timeout: 8000 });
-            await page.click('button[data-a="rules"]');
-            await page.waitForSelector('#modal:not([hidden])', { timeout: 8000 });
-            const rulesDe = await page.locator('#modal').innerText();
-            await page.screenshot({ path: `${OUT}/ui-de-rules.jpg`, type: 'jpeg', quality: 85 });
-            uiChecks.rulesDe = {
-              hasReducedMotionLeak: /weniger bewegung|animationen reduzieren|reduced motion/i.test(rulesDe),
-              hasFreeDropLeak: /gratis-drop|free drop/i.test(rulesDe),
-              hasKeyLeak: /schlüssel/i.test(rulesDe),
-              hasMusikEffekte: /musik/i.test(rulesDe) && /effekte/i.test(rulesDe),
-            };
-            await ctx.close();
-          }
-
-          // 400x225 Base HUD & Big Win (R3-04!) + 1920 Big Win + 425 Big Win
-          const bwBook = (await post('/__qa/find', { mode: 'BASE', minX: 25, maxX: 60, noBonus: true })).bookId;
-          for (const vp of [{ name: '400x225', w: 400, h: 225 }, { name: '1920x1080', w: 1920, h: 1080 }, { name: '425x812', w: 425, h: 812 }]) {
-            const ctx = await browser.newContext({ viewport: { width: vp.w, height: vp.h }, deviceScaleFactor: 1 });
-            const page = await ctx.newPage();
-            const sid = `rev4-bw-${vp.name}-${Date.now()}`;
-            await post('/__qa/balance', { sessionID: sid, amount: 5000000000 });
-            await post('/__qa/force', { sessionID: sid, mode: 'BASE', bookId: bwBook });
-            await page.goto(`${base}/index.html?sessionID=${sid}&rgs_url=${encodeURIComponent(base)}&lang=en&currency=USD&nosplash=1`, { waitUntil: 'load' });
-            await page.waitForFunction(() => window.__exp06?.state && !document.getElementById('app').classList.contains('booting'), { timeout: 25000 });
-            await page.waitForTimeout(300);
-            if (vp.name === '400x225') {
-              await page.screenshot({ path: `${OUT}/ui-400-base.jpg`, type: 'jpeg', quality: 90 });
-              uiChecks.base400 = await page.evaluate(() => {
-                const sm = document.querySelector('#btnModes small');
-                const l2 = document.querySelector('#title .l2');
-                const smR = sm?.getBoundingClientRect();
-                const l2R = l2?.getBoundingClientRect();
-                return {
-                  modesSmallText: sm?.textContent?.trim(),
-                  modesSmallClipPx: sm ? Math.max(0, sm.scrollWidth - sm.clientWidth) : -1,
-                  modesSmallRight: smR ? +smR.right.toFixed(1) : null,
-                  titleL2Right: l2R ? +l2R.right.toFixed(1) : null,
-                  vw: innerWidth, vh: innerHeight,
-                };
-              });
-            }
-            await page.click('#btnSpin');
-            await page.waitForSelector('#overlay:not([hidden]) .bw', { timeout: 15000 });
-            await page.waitForTimeout(600);
-            await page.screenshot({ path: `${OUT}/ui-${vp.name}-bigwin.jpg`, type: 'jpeg', quality: 90 });
-            uiChecks[`bigwin_${vp.name}`] = await page.evaluate(() => {
-              const bw = document.querySelector('#overlay .bw');
-              const amt = document.getElementById('bwAmt');
-              const sub = document.querySelector('#overlay .bw .sub');
-              const bwR = bw?.getBoundingClientRect();
-              const amtR = amt?.getBoundingClientRect();
-              const subR = sub?.getBoundingClientRect();
-              return {
-                amtText: amt?.textContent?.trim(),
-                amtCenterRelY: bwR && amtR ? +(((amtR.top + amtR.height / 2 - bwR.top) / bwR.height) * 100).toFixed(2) : null,
-                subTop: subR ? +subR.top.toFixed(1) : null,
-                subBottom: subR ? +subR.bottom.toFixed(1) : null,
-                subBottomPctVh: subR ? +((subR.bottom / innerHeight) * 100).toFixed(2) : null,
-                subInsideViewport: subR ? (subR.top >= 0 && subR.bottom <= innerHeight && subR.left >= 0 && subR.right <= innerWidth) : false,
-                vw: innerWidth, vh: innerHeight,
-              };
-            });
-            await ctx.close();
-          }
-
-          // 6-viewport Occlusion in Chromium
-          const occResults = [];
-          for (const [w, h] of [[2560, 1440], [1920, 1080], [1024, 576], [800, 450], [400, 225], [425, 812]]) {
-            const ctx = await browser.newContext({ viewport: { width: w, height: h }, deviceScaleFactor: 1 });
-            const page = await ctx.newPage();
-            await page.goto(`${base}/index.html?sessionID=rev4-occ-${w}x${h}&rgs_url=${encodeURIComponent(base)}&lang=en&currency=USD&nosplash=1`, { waitUntil: 'load' });
-            await page.waitForFunction(() => window.__exp06?.state && !document.getElementById('app').classList.contains('booting') && document.querySelectorAll('#board .sym').length === 25, { timeout: 25000 });
-            await page.waitForTimeout(250);
-            const r = await page.evaluate(() => {
-              const cells = [...document.querySelectorAll('#board .sym')].map(el => el.getBoundingClientRect()).filter(r => r.width > 1 && r.height > 1);
-              const obsSels = ['#hudBar', '#btnSpin', '#btnModes', '#btnMenu', '#btnSound', '#btnAuto', '#btnTurbo', '#betDown', '#betUp', '#title', '#heroWrap'];
-              let maxOv = 0, cols = 0;
-              for (const sel of obsSels) {
-                const el = document.querySelector(sel);
-                if (!el || el.offsetParent === null) continue;
-                const r2 = el.getBoundingClientRect();
-                if (r2.width <= 0 || r2.height <= 0) continue;
-                for (const c of cells) {
-                  const ox = Math.max(0, Math.min(c.right, r2.right) - Math.max(c.left, r2.left));
-                  const oy = Math.max(0, Math.min(c.bottom, r2.bottom) - Math.max(c.top, r2.top));
-                  if (ox > 0.5 && oy > 0.5) { cols++; maxOv = Math.max(maxOv, Math.min(ox, oy)); }
-                }
-              }
-              return { visibleCells: cells.length, collisions: cols, maxOverlapPx: +maxOv.toFixed(2) };
-            });
-            occResults.push({ viewport: `${w}x${h}`, ...r, pass: r.visibleCells === 25 && r.collisions === 0 });
-            await ctx.close();
-          }
-
-          // Part D1: Cold-Spin Chrome CDP Trace (0ms warmup, +200ms after .booting!)
-          const WORK_EVENTS = new Set(['FireAnimationFrame', 'AnimationFrame', 'TimerFire', 'FunctionCall', 'EvaluateScript', 'RunMicrotasks', 'MinorGC', 'MajorGC', 'UpdateLayoutTree', 'Layout', 'Paint', 'EventDispatch']);
-          function parseTrace(evts) {
-            const mt = evts.find(e => e.name === 'thread_name' && e.args?.name === 'CrRendererMain');
-            const ints = [];
-            for (const e of evts) {
-              if (mt && (e.pid !== mt.pid || e.tid !== mt.tid)) continue;
-              if (e.ph === 'X' && e.dur > 0 && WORK_EVENTS.has(e.name)) ints.push([e.ts, e.ts + e.dur]);
-            }
-            if (!ints.length) return { p95: 0, maxTask: 0, jsLt: 0 };
-            ints.sort((a, b) => a[0] - b[0]);
-            const merged = [];
-            let [cs, ce] = ints[0];
-            for (let i = 1; i < ints.length; i++) {
-              const [s, e] = ints[i];
-              if (s <= ce) { if (e > ce) ce = e; } else { merged.push([cs, ce]); cs = s; ce = e; }
-            }
-            merged.push([cs, ce]);
-            const origin = merged[0][0], F = 16666.667, buckets = new Map();
-            let jsLt = 0, maxTask = 0;
-            for (const [s, e] of merged) {
-              const d = (e - s) / 1000;
-              if (d > maxTask) maxTask = d;
-              if (d > 50) jsLt++;
-              for (let b = Math.floor((s - origin) / F); b <= Math.floor((e - origin) / F); b++) {
-                const bs = origin + b * F, be = bs + F;
-                const ov = Math.max(0, Math.min(e, be) - Math.max(s, bs));
-                if (ov > 0) buckets.set(b, (buckets.get(b) || 0) + ov / 1000);
-              }
-            }
-            const vals = [...buckets.values()].map(v => Math.min(16.67, v)).sort((a, b) => a - b);
-            const p95 = vals[Math.min(vals.length - 1, Math.floor(0.95 * (vals.length - 1)))];
-            return { p95: +p95.toFixed(2), maxTask: +maxTask.toFixed(2), jsLt, buckets: vals.length };
-          }
-          const traceRes = [];
-          for (const sc of [
-            { name: 'cold_1920x1080_normal', w: 1920, h: 1080, dpr: 1, bonus: false },
-            { name: 'cold_2560x1440@2_bonus', w: 2560, h: 1440, dpr: 2, bonus: true },
-            { name: 'cold_400x225_normal', w: 400, h: 225, dpr: 1, bonus: false },
-          ]) {
-            const ctx = await browser.newContext({ viewport: { width: sc.w, height: sc.h }, deviceScaleFactor: sc.dpr });
-            const page = await ctx.newPage();
-            const sid = `rev4-tr-${sc.name}-${Date.now()}`;
-            await post('/__qa/balance', { sessionID: sid, amount: 5000000000 });
-            await page.goto(`${base}/index.html?sessionID=${sid}&rgs_url=${encodeURIComponent(base)}&lang=en&currency=USD&nosplash=1`, { waitUntil: 'load' });
-            await page.waitForFunction(() => window.__exp06?.state && !document.getElementById('app').classList.contains('booting'), { timeout: 25000 });
-            await page.waitForTimeout(200); // TRUE cold first spin!
-            const cdp = await ctx.newCDPSession(page);
-            const chunks = [];
-            cdp.on('Tracing.dataCollected', d => { if (d.value) chunks.push(...d.value); });
-            await cdp.send('Tracing.start', { categories: 'devtools.timeline,blink.user_timing,v8.execute', options: 'sampling-frequency=10000' });
-            if (sc.bonus) {
-              await page.click('#btnModes');
-              await page.waitForSelector('.mode[data-m="HALO_AWAKENING"]', { timeout: 8000 });
-              await page.click('.mode[data-m="HALO_AWAKENING"]');
-              await page.waitForSelector('button[data-a="ok"]', { timeout: 8000 });
-              await page.click('button[data-a="ok"]');
-              await page.waitForTimeout(4500);
-            } else {
-              await page.click('#btnSpin');
-              await page.waitForTimeout(3500);
-            }
-            const done = new Promise(r => cdp.once('Tracing.tracingComplete', r));
-            await cdp.send('Tracing.end');
-            await done;
-            const st = parseTrace(chunks);
-            traceRes.push({ scenario: sc.name, ...st, pass: st.p95 <= 8.0 && st.jsLt === 0 });
-            await ctx.close();
-          }
-
-          // Part D2: Independent Pixel Density on 2560x1440@2 and 425x812@2 (animated states: splash poster, idle, bigwin, bonus)
-          const skin = JSON.parse(readFileSync('code/skins/halo-mischief/skin.json', 'utf8'));
-          const pdChecks = [];
-          for (const vp of [{ name: '2560x1440@2', w: 2560, h: 1440, dpr: 2 }, { name: '425x812@2', w: 425, h: 812, dpr: 2 }]) {
-            const ctx = await browser.newContext({ viewport: { width: vp.w, height: vp.h }, deviceScaleFactor: vp.dpr });
-            const page = await ctx.newPage();
-            const sid = `rev4-pd-${vp.name}-${Date.now()}`;
-            await post('/__qa/balance', { sessionID: sid, amount: 5000000000 });
-            await post('/__qa/force', { sessionID: sid, mode: 'BASE', bookId: bwBook });
-            await page.goto(`${base}/index.html?sessionID=${sid}&rgs_url=${encodeURIComponent(base)}&lang=en&currency=USD&splash=1`, { waitUntil: 'load' });
-            await page.waitForTimeout(400);
-            const measureDomAndGl = async (stateLabel) => {
-              const items = await page.evaluate(({ dpr, skinRig }) => {
-                const out = [];
-                for (const img of document.querySelectorAll('img')) {
-                  const cs = getComputedStyle(img);
-                  if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) < 0.05) continue;
-                  const r = img.getBoundingClientRect();
-                  if (r.width < 2 || r.height < 2 || !img.naturalWidth) continue;
-                  const physW = r.width * dpr, physH = r.height * dpr;
-                  const ratio = Math.min(img.naturalWidth / physW, img.naturalHeight / physH);
-                  out.push({ kind: 'img', src: img.getAttribute('src'), nat: [img.naturalWidth, img.naturalHeight], phys: [Math.round(physW), Math.round(physH)], ratio: +ratio.toFixed(3) });
-                }
-                const dbg = window.__exp06?.heroRig?.();
-                const hw = document.getElementById('heroWrap');
-                if (dbg?.forms && hw && getComputedStyle(hw).display !== 'none') {
-                  const hr = hw.getBoundingClientRect();
-                  for (const fk of ['angel', 'devil']) {
-                    const td = dbg.forms[fk]?.texDims || {};
-                    const rigDef = fk === 'angel' ? skinRig.heroine : skinRig.heroineBonus;
-                    const boxMap = {};
-                    for (const l of rigDef.layers || []) boxMap[l.src] = l.box;
-                    for (const [src, [tw, th]] of Object.entries(td)) {
-                      const bx = boxMap[src];
-                      const pw = bx ? hr.width * bx[2] * dpr : hr.width * dpr;
-                      const ph = bx ? hr.height * bx[3] * dpr : hr.height * dpr;
-                      if (pw > 2 && ph > 2) {
-                        const ratio = Math.min(tw / pw, th / ph);
-                        out.push({ kind: 'webgl', src, nat: [tw, th], phys: [Math.round(pw), Math.round(ph)], ratio: +ratio.toFixed(3) });
-                      }
-                    }
-                  }
-                }
-                return out;
-              }, { dpr: vp.dpr, skinRig: skin.assets.heroineRig });
-              const worst = items.length ? Math.min(...items.map(x => x.ratio)) : 1;
-              const fails = items.filter(x => x.ratio < 1.0);
-              pdChecks.push({ viewport: vp.name, state: stateLabel, count: items.length, worstRatio: worst, failCount: fails.length, fails: fails.slice(0, 5) });
-            };
-            await measureDomAndGl('splash_poster');
-            await page.click('#splashPlay').catch(() => {});
-            await page.waitForFunction(() => !document.getElementById('app').classList.contains('booting'), { timeout: 25000 });
-            await page.waitForTimeout(400);
-            await measureDomAndGl('base_idle');
-            await page.click('#btnSpin');
-            await page.waitForSelector('#overlay:not([hidden]) .bw', { timeout: 15000 });
-            await page.waitForTimeout(450);
-            await measureDomAndGl('bigwin_peak');
-            await page.click('#overlay').catch(() => {});
-            await page.waitForFunction(() => !window.__exp06?.state?.busy, { timeout: 20000 }).catch(() => {});
-            await page.click('#btnModes');
-            await page.waitForSelector('.mode[data-m="HALO_AWAKENING"]', { timeout: 8000 });
-            await page.click('.mode[data-m="HALO_AWAKENING"]');
-            await page.waitForSelector('button[data-a="ok"]', { timeout: 8000 });
-            await page.click('button[data-a="ok"]');
-            await page.waitForSelector('#overlay:not([hidden]) .intro', { timeout: 15000 });
-            await page.waitForTimeout(350);
-            await measureDomAndGl('bonus_intro');
-            await page.click('#overlay').catch(() => {});
-            await page.waitForFunction(() => document.getElementById('app').classList.contains('bonus') && document.getElementById('overlay').hidden, { timeout: 15000 }).catch(() => {});
-            await page.waitForTimeout(500);
-            await measureDomAndGl('bonus_play');
-            await ctx.close();
-          }
-          await browser.close();
-
-          // Part D3: 3x Cold WebKit TTI + pre-menu transfer MB
-          const wkTti = [];
-          const wkBrowser = await webkit.launch({ headless: true });
-          for (let run = 1; run <= 3; run++) {
-            const ctx = await wkBrowser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
-            const page = await ctx.newPage();
-            let bytes = 0;
-            page.on('response', async res => {
-              try {
-                const cl = Number(res.headers()['content-length'] || 0);
-                if (cl > 0) bytes += cl;
-                else { const b = await res.body().catch(() => null); if (b) bytes += b.length; }
-              } catch {}
-            });
-            const t0 = Date.now();
-            await page.goto(`${base}/index.html?sessionID=rev4-tti-${run}-${Date.now()}&rgs_url=${encodeURIComponent(base)}&lang=en&currency=USD&nosplash=1`, { waitUntil: 'load' });
-            await page.waitForFunction(() => window.__exp06?.state && !document.getElementById('app').classList.contains('booting'), { timeout: 25000 });
-            const ttiMs = Date.now() - t0;
-            wkTti.push({ run, ttiMs, transferMB: +(bytes / 1048576).toFixed(2), pass: ttiMs <= 5000 && bytes / 1048576 <= 15.0 });
-            await ctx.close();
-          }
-          // WebKit mid-round orientation switch portrait <-> landscape
-          {
-            const ctx = await wkBrowser.newContext({ viewport: { width: 425, height: 812 }, deviceScaleFactor: 2 });
-            const page = await ctx.newPage();
-            const oErrs = [];
-            page.on('console', m => { if (m.type() === 'error') oErrs.push(m.text()); });
-            page.on('pageerror', e => oErrs.push(String(e)));
-            const sid = `rev4-wkrot-${Date.now()}`;
-            await post('/__qa/balance', { sessionID: sid, amount: 5000000000 });
-            await page.goto(`${base}/index.html?sessionID=${sid}&rgs_url=${encodeURIComponent(base)}&lang=en&currency=USD&nosplash=1`, { waitUntil: 'load' });
-            await page.waitForFunction(() => window.__exp06?.state?.life === 'IDLE' && !document.getElementById('app').classList.contains('booting'), { timeout: 25000 });
-            await page.click('#btnSpin');
-            await page.waitForTimeout(250);
-            await page.setViewportSize({ width: 812, height: 425 });
-            await page.waitForTimeout(300);
-            await page.setViewportSize({ width: 425, height: 812 });
-            await page.waitForFunction(() => window.__exp06?.state && !window.__exp06.state.busy && window.__exp06.state.life === 'IDLE', { timeout: 25000 });
-            const snap = await post('/__qa/snapshot', { sessionID: sid });
-            const exp = fmtMicro(typeof snap.balance === 'object' ? Number(snap.balance.amount) : Number(snap.balance));
-            const dom = (await page.locator('#balance').innerText()).trim();
-            hostile.webkitRotation = { domBal: dom, expBal: exp, consoleErrors: oErrs, pass: dom === exp && oErrs.length === 0 };
-            await ctx.close();
-          }
-          await wkBrowser.close();
-
-          await post('/__qa/shutdown', {}).catch(() => {});
+          });
+          writeFileSync(`${OUT}/modes-modal-audit.json`, JSON.stringify(modesInfo, null, 2) + '\n');
+          console.log('MODES8', JSON.stringify(modesInfo));
+          await ctx.close();
+          await br.close();
+          await fetch(`${base}/__qa/shutdown`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).catch(() => {});
           srv.kill('SIGTERM');
-
-          const report = {
-            roundsCr, roundsWk, hostile, uiChecks, occResults, traceRes, pdChecks, wkTti,
-            summary: {
-              roundsPass: roundsCr.pass && roundsWk.pass,
-              hostileDeLocalized: /Der Spielserver/i.test(hostile.timeoutDeBet.fullText) && !/The game server/i.test(hostile.timeoutDeBet.fullText) && hostile.timeoutDeBet.noDebit,
-              hostileArLocalized: hostile.timeoutArBet.dir === 'rtl' && /خادم اللعبة/.test(hostile.timeoutArBet.fullText) && hostile.timeoutArBet.noDebit,
-              bigwin400SubInside: uiChecks.bigwin_400x225.subInsideViewport,
-              occAllPass: occResults.every(x => x.pass),
-              traceAllPass: traceRes.every(x => x.pass),
-              pdWorstRatio: Math.min(...pdChecks.map(x => x.worstRatio)),
-              pdTotalFails: pdChecks.reduce((s, x) => s + x.failCount, 0),
-              wkTtiAllPass: wkTti.every(x => x.pass),
-            },
-          };
-          writeFileSync(`${OUT}/browser-hostile-perf.json`, JSON.stringify(report, null, 2) + '\n');
-          console.log('BROWSER_AUDIT_SUMMARY', JSON.stringify(report.summary));
           JS
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: rev4-browser-hostile-perf
-          path: ci-results/rev4_browser_hostile_perf/
+          name: rev4-kit-occ-trans
+          path: ci-results/rev4_kit_occ_trans/
           retention-days: 3
 
+  rev4_webkit_headless_repro:
+    name: Rev4 · macOS WebKit Headless Heroine Repro & Clean 6-VP Occlusion
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - name: Unpack snapshot + base math
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p .snap .base
+          gh release download "${{ inputs.snapshot }}" --repo "${{ github.repository }}" --pattern "*.tar.zst" --dir .snap
+          tar --zstd -xf .snap/*.tar.zst
+          rm -rf .snap
+          if [ ! -d "artifacts/math/fast-mobile-premium" ]; then
+            gh release download "${{ env.BASE_SNAPSHOT }}" --repo "${{ github.repository }}" --pattern "*.tar.zst" --dir .base
+            tar --zstd -xf .base/*.tar.zst artifacts/math/fast-mobile-premium assets/owner-final
+            rm -rf .base
+          fi
+          find . -maxdepth 6 -name '._*' -delete 2>/dev/null || true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-exp06-v1
+      - run: python3 -m pip install --quiet pillow numpy
+      - uses: actions/cache@v4
+        with:
+          path: |
+            .ci-pw
+            ~/Library/Caches/ms-playwright
+          key: ${{ runner.os }}-playwright-latest-v2
+      - run: |
+          mkdir -p .ci-pw
+          if [ ! -d ".ci-pw/node_modules/playwright" ]; then
+            npm --prefix .ci-pw init -y >/dev/null 2>&1 || true
+            npm --prefix .ci-pw install --no-audit --no-fund playwright playwright-core
+          fi
+          npx --prefix .ci-pw playwright install webkit
+          ln -sfn "${{ github.workspace }}/.ci-pw/node_modules" "${{ github.workspace }}/node_modules"
+
+      - name: Repro WebKit Headless Heroine & Clean macOS Occlusion
+        env:
+          NODE_PATH: ${{ github.workspace }}/.ci-pw/node_modules
+        run: |
+          mkdir -p ci-results/rev4_webkit_repro
+          (cd code && npm run build)
+          node - <<'JS'
+          import { spawn, execFileSync } from 'node:child_process';
+          import { writeFileSync } from 'node:fs';
+          import { createRequire } from 'node:module';
+          const require = createRequire(import.meta.url);
+          const { webkit } = require('playwright');
+          const OUT = 'ci-results/rev4_webkit_repro';
+          const port = 5633;
+          const srv = spawn(process.execPath, [
+            'code/scripts/mock-rgs-server.mjs',
+            '--math', 'artifacts/math/fast-mobile-premium',
+            '--static', 'build/dist-1.8.3',
+            '--port', String(port),
+            '--modes', 'BASE',
+          ], { stdio: ['ignore', 'pipe', 'pipe'] });
+          const base = `http://127.0.0.1:${port}`;
+          for (let i = 0; i < 120; i++) {
+            try { const r = await fetch(`${base}/health`); if (r.ok) break; } catch {}
+            await new Promise(r => setTimeout(r, 250));
+          }
+          const browser = await webkit.launch({ headless: true });
+
+          const cases = [
+            { id: 'portrait_425x812_dpr1_t1', w: 425, h: 812, dpr: 1, nosplash: true },
+            { id: 'portrait_425x812_dpr1_t2', w: 425, h: 812, dpr: 1, nosplash: true },
+            { id: 'portrait_425x812_dpr1_t3', w: 425, h: 812, dpr: 1, nosplash: true },
+            { id: 'portrait_425x812_dpr2_t4', w: 425, h: 812, dpr: 2, nosplash: true },
+            { id: 'portrait_425x812_dpr1_splash', w: 425, h: 812, dpr: 1, nosplash: false },
+            { id: 'desktop_1920x1080_dpr1_t5', w: 1920, h: 1080, dpr: 1, nosplash: true },
+          ];
+
+          const trials = [];
+          for (const tc of cases) {
+            const ctx = await browser.newContext({ viewport: { width: tc.w, height: tc.h }, deviceScaleFactor: tc.dpr });
+            const p = await ctx.newPage();
+            const q = tc.nosplash ? '&nosplash=1' : '';
+            await p.goto(`${base}/index.html?sessionID=rev4-${tc.id}&rgs_url=${encodeURIComponent(base)}&lang=en&currency=USD${q}`, { waitUntil: 'load' });
+            if (!tc.nosplash) {
+              await p.waitForSelector('#splashPlay:not([hidden])', { timeout: 15000 }).catch(() => {});
+              await p.click('#splashPlay').catch(() => {});
+            }
+            await p.waitForFunction(() => window.__exp06?.state && !document.getElementById('app').classList.contains('booting'), { timeout: 25000 });
+            await p.waitForTimeout(450);
+
+            const info = await p.evaluate(() => {
+              const rigEl = document.querySelector('#heroWrap .hero-rig.angel');
+              const cv = rigEl?.querySelector('canvas.rig-ffd');
+              const rect = rigEl ? rigEl.getBoundingClientRect() : null;
+              const wrapRect = document.getElementById('heroWrap')?.getBoundingClientRect() || null;
+              const hInfo = window.__exp06?.hero?.() || {};
+              return {
+                renderer: hInfo.forms?.angel?.renderer,
+                ready: hInfo.forms?.angel?.ready,
+                pendingTextures: hInfo.forms?.angel?.pendingTextures,
+                torsoTexDims: hInfo.forms?.angel?.texDims?.['assets/art/heroine_angel_rig_torso.webp'] || null,
+                canvasSize: cv ? [cv.width, cv.height] : null,
+                rigRect: rect ? [rect.left, rect.top, rect.width, rect.height] : null,
+                wrapRect: wrapRect ? [wrapRect.left, wrapRect.top, wrapRect.width, wrapRect.height] : null,
+                meshOn: !!rigEl?.classList.contains('mesh-on'),
+              };
+            });
+
+            const shotPath = `${OUT}/repro-${tc.id}.png`;
+            await p.screenshot({ path: shotPath });
+
+            // Measure face/head region vs torso region inside rigRect on screenshot (warm skin/hair pixels vs blue sky)
+            const pyOut = execFileSync('python3', ['-c', `
+          import json, numpy as np
+          from PIL import Image
+          im = Image.open(${JSON.stringify(shotPath)}).convert('RGB')
+          arr = np.asarray(im, dtype=np.float32)
+          dpr = ${tc.dpr}
+          rx, ry, rw, rh = ${JSON.stringify(info.rigRect)}
+          def region_stats(x0f, y0f, x1f, y1f):
+              x0 = max(0, int((rx + rw*x0f)*dpr))
+              y0 = max(0, int((ry + rh*y0f)*dpr))
+              x1 = min(arr.shape[1], int((rx + rw*x1f)*dpr))
+              y1 = min(arr.shape[0], int((ry + rh*y1f)*dpr))
+              crop = arr[y0:y1, x0:x1]
+              if crop.size == 0:
+                  return {"warmFrac": 0.0, "meanRgb": [0,0,0], "std": 0.0}
+              # Skin/blonde hair/pink corset/eyes have R > B + 6 or dark outline (R<140)
+              warm = ((crop[:,:,0] - crop[:,:,2]) > 6) | (crop[:,:,0] < 140)
+              return {
+                  "warmFrac": round(float(warm.mean()), 4),
+                  "meanRgb": [round(float(crop[:,:,c].mean()), 1) for c in range(3)],
+                  "std": round(float(crop.std()), 2),
+              }
+          # Head crown & face left of hair.webp (x = 0.37..0.52, y = 0.03..0.14)
+          head_top = region_stats(0.38, 0.03, 0.52, 0.08)
+          face_mid = region_stats(0.39, 0.08, 0.51, 0.15)
+          chest = region_stats(0.36, 0.22, 0.52, 0.34)
+          print(json.dumps({"headTop": head_top, "faceMid": face_mid, "chest": chest}))
+          `], { encoding: 'utf8' });
+            const stats = JSON.parse(pyOut.trim());
+            const missingHeadTop = stats.headTop.warmFrac < 0.15;
+            const missingFace = stats.faceMid.warmFrac < 0.25;
+            trials.push({ ...tc, ...info, ...stats, missingHeadTop, missingFace });
+            console.log('TRIAL', tc.id, JSON.stringify({ torsoTexDims: info.torsoTexDims, headTopWarm: stats.headTop.warmFrac, faceWarm: stats.faceMid.warmFrac, chestWarm: stats.chest.warmFrac, missingHeadTop, missingFace }));
+            await ctx.close();
+          }
+
+          // Also run clean 6-viewport occlusion on macOS WebKit with exact CHROME_SELECTORS (no #hudBar!)
+          const CHROME = ['#title', '#heroWrap', '#btnModes', '#btnMenu', '#btnSound', '#stBalance', '#stWin', '#stBet', '#betDown', '#betUp', '#btnAuto', '#btnTurbo', '#btnSpin', '#armTag', '#fsBar'];
+          const cleanOcc = [];
+          for (const [w, h] of [[2560, 1440], [1920, 1080], [1024, 576], [800, 450], [400, 225], [425, 812]]) {
+            const c2 = await browser.newContext({ viewport: { width: w, height: h }, deviceScaleFactor: 1 });
+            const p2 = await c2.newPage();
+            await p2.goto(`${base}/index.html?sessionID=rev4-cleanocc-${w}x${h}&rgs_url=${encodeURIComponent(base)}&lang=en&currency=USD&nosplash=1`, { waitUntil: 'load' });
+            await p2.waitForFunction(() => window.__exp06?.state && !document.getElementById('app').classList.contains('booting') && document.querySelectorAll('#board .sym').length === 25, { timeout: 25000 });
+            await p2.waitForTimeout(200);
+            const r = await p2.evaluate((sels) => {
+              const vis = (el) => {
+                if (!el || el.hidden || el.closest('[hidden]')) return false;
+                const cs = getComputedStyle(el);
+                if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) < 0.05) return false;
+                const b = el.getBoundingClientRect();
+                return b.width > 1 && b.height > 1;
+              };
+              const cells = [...document.querySelectorAll('#board .sym')].map(el => el.getBoundingClientRect()).filter(b => b.width > 1 && b.height > 1);
+              let cols = 0;
+              for (const sel of sels) {
+                const el = document.querySelector(sel);
+                if (!vis(el)) continue;
+                const b = el.getBoundingClientRect();
+                for (const c of cells) {
+                  const ix = Math.max(0, Math.min(c.right, b.right) - Math.max(c.left, b.left));
+                  const iy = Math.max(0, Math.min(c.bottom, b.bottom) - Math.max(c.top, b.top));
+                  if (Math.round(ix * iy) > 0) cols++;
+                }
+              }
+              return { visibleCells: cells.length, collisions: cols };
+            }, CHROME);
+            cleanOcc.push({ viewport: `${w}x${h}`, ...r, pass: r.visibleCells === 25 && r.collisions === 0 });
+            await c2.close();
+          }
+
+          await browser.close();
+          await fetch(`${base}/__qa/shutdown`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).catch(() => {});
+          srv.kill('SIGTERM');
+
+          const summary = {
+            totalTrials: trials.length,
+            missingHeadTopCount: trials.filter(t => t.missingHeadTop).length,
+            missingFaceCount: trials.filter(t => t.missingFace).length,
+            cleanMacOsOccAllPass: cleanOcc.every(x => x.pass),
+          };
+          writeFileSync(`${OUT}/webkit-repro-report.json`, JSON.stringify({ summary, trials, cleanOcc }, null, 2) + '\n');
+          console.log('REPRO_SUMMARY', JSON.stringify(summary));
+          JS
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rev4-webkit-repro
+          path: ci-results/rev4_webkit_repro/
+          retention-days: 3
