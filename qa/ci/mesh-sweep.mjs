@@ -10,7 +10,7 @@ import {pathToFileURL} from 'node:url';
 globalThis.spine=S;
 const root='build/spine-restored';
 const read=f=>readFileSync(join(root,f));
-const {bind,projectLayer,MAX_PHYSICAL_HEIGHT}=await import(pathToFileURL(join(root,'lib/presentation/spine-mesh.js')));
+const {bind,projectLayer,texturePoint,MAX_PHYSICAL_HEIGHT}=await import(pathToFileURL(join(root,'lib/presentation/spine-mesh.js')));
 const {rasterMinimum}=await import(pathToFileURL(join(root,'lib/presentation/density.mjs')));
 const {heroineRig:rig}=JSON.parse(read('game-config.json')).skin.assets;
 const atlas=new S.TextureAtlas(read('lib/spine/rig/sd_master.atlas').toString());
@@ -20,7 +20,74 @@ const {attachChoreography}=await import(pathToFileURL(join(root,'lib/spine/contr
 const curves=new S.AnimationStateData(data);
 curves.setMix('idle','win',.1);curves.setMix('win','idle',.1);
 const result={repeats:0,changes:[],maxJump:0,height:MAX_PHYSICAL_HEIGHT,samples:0,worst:{},pass:true};
-const heat={};
+const heat={},contours=new Map();
+// Inside each opaque waist test the actual overlap of the two painted
+// strips in the output, in physical pixels, at each animation step.
+result.skirt={samples:0,minOverlap:Infinity};
+function skirt(layers,t,schedule,fps,speed){
+  for(const form of ['angel','devil']){
+    const get=id=>layers.find(l=>l.id===id&&l.src.includes('_'+form+'_'));
+    const upper=get('body'),lower=get('legs');
+    // Compare the actual alpha-bearing edges at the same projected X.
+    // Use the central painted band to avoid confusing a scallop with a tear.
+    function band(layer,y){
+      const samples=[],{mask}=contours.get(layer.src);
+      const center=form==='angel'?352:460;
+      for(let x=center-52;x<=center+52;x++){
+        if(mask[y*790+x]<128)continue;
+        const pt=texturePoint(layer,[(x+.5)/790,(y+.5)/1098]);
+        if(!pt)throw Error('Missing waist triangle '+layer.src);
+        samples.push(pt);
+      }
+      if(samples.length<2)throw Error('Empty opaque band '+layer.src);
+      return samples.sort((a,b)=>a[0]-b[0]);
+    }
+    const a=band(upper,461),b=band(lower,380);
+    const left=Math.max(a[0][0],b[0][0]),right=Math.min(a.at(-1)[0],b.at(-1)[0]);
+    if(!(right>left)){
+      result.pass=false;result.skirt.detached??={t,schedule,fps,speed,form};continue;
+    }
+    function at(row,x){
+      const j=row.findIndex(p=>p[0]>=x);
+      if(j===0)return row[0][1];
+      const [x0,y0]=row[j-1],[x1,y1]=row[j];
+      return y0+(y1-y0)*(x-x0)/(x1-x0);
+    }
+    for(let i=1;i<10;i++){
+      const x=left+(right-left)*i/10;
+      const overlap=at(b,x)-at(a,x);
+      if(overlap<result.skirt.minOverlap)Object.assign(result.skirt,{minOverlap:overlap,t,schedule,fps,speed,form,x});
+      if(!(overlap>0))result.pass=false;
+      result.skirt.samples++;
+    }
+  }
+}
+result.maxVisible=0;result.maxContour=0;
+function rendered(sk,layers){
+  return layers.map(l=>projectLayer(sk,l)?l.xy.slice():null);
+}
+function seams(layers,before,after){
+  let vertices=0,contour=0,count=0,points=0,worst=null;
+  for(let n=0;n<layers.length;n++){
+    const a=before[n],b=after[n],{src}=layers[n];
+    if(!a&&!b)continue;
+    if(!a||!b){result.pass=false;(result.visibilityChanges??=[]).push(src);continue;}
+    const {visible,outline}=contours.get(src);
+    const delta=b.map((v,i)=>(v-a[i])*MAX_PHYSICAL_HEIGHT/2920);
+    for(const i of visible){
+      vertices=Math.max(vertices,Math.hypot(delta[i],delta[i+1]));count++;
+    }
+    for(const [i,j,k,x,y,z] of outline){
+      const dx=x*delta[i]+y*delta[j]+z*delta[k],dy=x*delta[i+1]+y*delta[j+1]+z*delta[k+1];
+      const jump=Math.hypot(dx,dy);points++;
+      if(jump>contour){contour=jump;worst=src;}
+    }
+  }
+  result.maxVisible=Math.max(result.maxVisible,vertices);
+  result.maxContour=Math.max(result.maxContour,contour);
+  if(!count||!points||vertices>1||contour>1)result.pass=false;
+  return {vertices,contour,count,points,worst};
+}
 const schedules={reverse:[[0,'idle'],[.1,'win'],[1.32,'idle']],normal:[[0,'idle'],[8,'win'],[11,'idle']],interrupt:[[0,'idle'],[.7,'win'],[1.2,'idle'],[1.25,'win'],[1.4,'idle'],[2,'win'],[2.5,'win'],[3.3,'idle']]};
 for(const [schedule,clips] of Object.entries(schedules))for(const fps of [30,60])for(const speed of [1,1.85]){
   const sk=new S.Skeleton(data),st=new S.AnimationState(curves);
@@ -46,7 +113,7 @@ for(const [schedule,clips] of Object.entries(schedules))for(const fps of [30,60]
       nativeTriangles:a.triangles.length/3,drawn:indices.length/3};
   });
   if(!result.coverage){
-    result.coverage=coverage(layers,root);
+    result.coverage=coverage(layers,root,contours);
     result.pass&&=result.coverage.every(l=>l.painted>0&&!l.lost);
     console.log('Coverage',JSON.stringify(result.coverage.filter(l=>l.lost)));
   }
@@ -56,16 +123,23 @@ for(const [schedule,clips] of Object.entries(schedules))for(const fps of [30,60]
   for(let n=0;n<=(clips.at(-1)[0]+1.5)*fps/speed;n++){
     const t=n*speed/fps;
     const requested=index<clips.length&&t>=clips[index][0]?clips[index++][1]:null;
-    if(requested||view.pendingReaction){
-      const before=pose(),from=st.tracks[0].animation.name;
+    const current=st.tracks[0];
+    const automatic=!requested&&!view.pendingReaction&&current?.next&&current.nextTrackLast>=current.next.delay;
+    if(requested||view.pendingReaction||automatic){
+      const before=pose(),start=rendered(sk,layers),from=st.tracks[0].animation.name;
       let reaction;
       if(requested==='win'){
         reaction=reactToWin(view,controls,'smallWin');
         const next=reactToWin(view,controls,'bigWin');
         if(!next.continued||reaction.entry!==next.entry)throw Error('repeated event restarted track');
         if(reaction.continued)result.repeats++;
+      }else if(automatic){
+        // Consume an already-due queued entry at the same instant, before
+        // measuring the next integration step. No time advances here.
+        st.update(0);reaction={delay:0};
       }else reaction=requested?reactToIdle(view):flushReaction(view,controls);
       const after=pose(),to=st.tracks[0].animation.name;
+      const visible=seams(layers,start,rendered(sk,layers));
       let peak=0;
       for(const [i,[x,y]] of before.entries()){
         const jump=Math.hypot(after[i][0]-x,after[i][1]-y)*MAX_PHYSICAL_HEIGHT/2920;
@@ -75,7 +149,7 @@ for(const [schedule,clips] of Object.entries(schedules))for(const fps of [30,60]
           result.maxJump=jump;
         }
       }
-      if(requested||from!==to)result.changes.push({schedule,fps,speed,t,requested,from,to,peak,delay:reaction.delay,pending:!!reaction.pending});
+      if(requested||from!==to)result.changes.push({schedule,fps,speed,t,requested,from,to,peak,visible,automatic:!!automatic,delay:reaction.delay,pending:!!reaction.pending});
     }
     step(n?speed/fps:0);
     if(fps===60&&speed===1){
@@ -97,15 +171,17 @@ for(const [schedule,clips] of Object.entries(schedules))for(const fps of [30,60]
       if(!result.worst[src]||result.worst[src].density>d.density)result.worst[src]={...d,fps,speed,t,schedule};
       result.samples++;if(!(d.density>=1))result.pass=false;
     }
+    skirt(layers,t,schedule,fps,speed);
   }
   if(view.pendingReaction){(result.unresolved??=[]).push({schedule,fps,speed,...view.pendingReaction});result.pass=false;}
   if(hash(inspect())!==hash(original))throw Error('Spine attachment mutation');
 }
 result.pass&&=['idle','win'].every(to=>result.changes.some(c=>c.to===to&&c.from!==to));
+result.allBonePass=result.maxJump<=1;
 result.maxDelay=Math.max(...result.changes.map(c=>c.delay||0));
 result.pass&&=Object.keys(result.worst).length===20&&result.repeats>0&&result.maxJump<=1;
 writeFileSync(join(process.argv[2],'strain.json'),JSON.stringify(heat));
 writeFileSync(join(process.argv[2],'sweep.json'),JSON.stringify(result,null,2));
-console.log('Boundary',result.maxDelay,result.jump,result.unresolved);
+console.log('Boundary',result.maxVisible,result.maxContour,result.maxDelay,result.jump,result.unresolved);
 console.log('Mesh sweep',result.samples,result.repeats,result.maxJump,Object.entries(result.worst).sort((a,b)=>a[1].density-b[1].density).slice(0,3));
 if(!result.pass)process.exitCode=1;

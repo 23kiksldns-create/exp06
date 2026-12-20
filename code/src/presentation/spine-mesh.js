@@ -9,7 +9,7 @@ export const MAX_PHYSICAL_HEIGHT=706;
 const placements={
  wingL:['body',-104,1130,.38],wingR:['body',32,1130,.38],
  body:['body',-45,1120,.28],legs:['f_leg',120,458,.23],
- head:['head',-165,1755,.55],hair:['b_hair_3',-56,1510,.45],
+ head:['head',-104,1725,.12],hair:['b_hair_3',-56,1510,.45],
  upper:['f_forearm',139,1222,1.14],arm:['f_arm',302,650,.67],
  hand:['f_hand',282,356,.65],blink:['f_eyelid_closed',-109,1642,.32]
 };
@@ -46,7 +46,7 @@ export function texturePoint({indices,uv,xy},[u,v]){
   return null;
 }
 export function bind(s,rig){
-  return [...rig.layers,{...rig.blink,id:'blink'}].map(({id,box,src,source,probe})=>{
+  return [...rig.layers,{...rig.blink,id:'blink'}].map(({id,box,src,source,probe,crop})=>{
     const [name,cx,cy,units]=placements[id];
     const slot=s.findSlot('character_'+name),a=slot.appliedPose.getAttachment();
     if(!(a instanceof S.MeshAttachment||a instanceof S.RegionAttachment))throw Error('Missing native '+name);
@@ -54,7 +54,7 @@ export function bind(s,rig){
     const xy=new Float32Array(n),uv=new Float32Array(n),data=new Float32Array(n*2);
     const layer={a,slot,region,xy,uv,data,id,src,source};
     world(s,layer);
-    const [x,y,w,h]=box,[W,H]=source;
+    const [x,y,w,h]=box,[W,H]=[790,1098];
     const sign=rig.skeleton.facing===1?-1:1;
     const u=x+w/2,v=y+h/2;
     // Register the painting once. The entire native mesh has a single
@@ -65,7 +65,10 @@ export function bind(s,rig){
       uv[i+1]=v-(xy[i+1]-cy)/(units*H);
     }
     const indices=textured(uv,region?quad:a.triangles,box);
-    return Object.assign(layer,{indices,sign,k:2920/H/units,probe:probe||[u,v],center:[u,v],
+    if(crop)for(let i=0;i<uv.length;i+=2){
+      uv[i]=(uv[i]-x)/w;uv[i+1]=(uv[i+1]-y)/h;
+    }
+    return Object.assign(layer,{indices,sign,k:2920/H/units,probe:probe||[u,v],center:crop?[.5,.5]:[u,v],
       ox:(u-.5)*W*2920/H-sign*cx,oy:(.5-v)*2920+460-cy});
   });
 }

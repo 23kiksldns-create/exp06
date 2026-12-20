@@ -51,6 +51,11 @@ print('errors',x['errors'][:3])
 PYLOG
     fi
     ;;
+  sync_desktop|sync_mobile)
+    build_dist
+    python3 qa/ci/candidate.py "$OUT_DIR"
+    run_step sync node qa/ci/sync.mjs "$OUT_DIR" "$TASK"
+    ;;
   spine_clean)
     build_dist
     python3 qa/ci/candidate.py "$OUT_DIR"

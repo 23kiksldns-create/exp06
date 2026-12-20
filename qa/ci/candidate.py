@@ -20,10 +20,14 @@ from PIL import Image
 native=json.load(open('build/native/vectors.json'))
 slots=json.load(open('build/native/slots.json'))
 parts={Path(l['src']).name:l for spec in slots.values() for l in spec['layers']}
+lids={Path(spec['blink']['src']).name:spec['blink'] for spec in slots.values()}
 sources={}
 for f in (root/'assets/art').iterdir():
  size=list(Image.open(f).size)
- if f.name in parts:
+ if f.name in lids:
+  assert size==lids[f.name]['source'] and hashlib.sha256(f.read_bytes()).hexdigest()==lids[f.name]['sha256']
+  kind='H09 vector eyelids'
+ elif f.name in parts:
   layer=parts[f.name]
   assert size==[790,1098] and hashlib.sha256(f.read_bytes()).hexdigest()==layer['sha256']
   master=Path('assets/owner-final/heroine-h09')/('_'.join(f.stem.split('_')[:2])+'_idle.png')

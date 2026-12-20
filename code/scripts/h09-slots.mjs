@@ -24,6 +24,32 @@ export async function cutH09(page,dir){
  const spec=JSON.parse(readFileSync(dir+'/h09.json'));
  for(const [form,art] of Object.entries(spec)){
   const read=l=>readFileSync('assets/owner-final/heroine-h09/'+l.src.split('/').pop()).toString('base64');
+  // Closed eyes painted as two vector shapes on H09's original coordinate
+  // grid. Rasterize the small crop directly. No raster input or resampling.
+  const crop=form==='angel'?[310,100,92,38]:[378,84,98,58];
+  const lids=await page.evaluate(({form,crop})=>{
+   const [x,y,w,h]=crop,canvas=document.createElement('canvas');
+   canvas.width=2*w;canvas.height=2*h;
+   const c=canvas.getContext('2d');c.setTransform(2,0,0,2,-2*x,-2*y);
+   const shapes=form==='angel'?[
+    [327,117,9,8,.01],[374,120,19,8,.21]
+   ]:[[404,123,18,8,-.46],[453,101,12,8,-.41]];
+   for(const [u,v,a,b,r] of shapes){
+    c.save();c.translate(u,v);c.rotate(r);
+    const g=c.createLinearGradient(0,-b,0,b);
+    g.addColorStop(0,'#eebdbb');g.addColorStop(.55,'#f9d8d1');g.addColorStop(1,'#f7d1c9');
+    c.fillStyle=g;c.beginPath();c.ellipse(0,0,a,b,0,0,Math.PI*2);c.fill();
+    c.beginPath();c.moveTo(-a-1,-1.7);c.bezierCurveTo(-a*.4,1,a*.35,1.8,a+1,-1.4);
+    c.bezierCurveTo(a*.57,3.8,-a*.6,4.2,-a-1,-1.7);c.fillStyle='#653a43';c.fill();
+    c.restore();
+   }
+   return canvas.toDataURL().split(',')[1];
+  },{form,crop});
+  const name='heroine_'+form+'_rig_face_blink.png';
+  const png=Buffer.from(lids,'base64');
+  writeFileSync(dir+'/'+name,png);
+  art.blink={src:'assets/art/'+name,source:[crop[2]*2,crop[3]*2],crop,probe:form==='angel'?[(374-310)/92,20/38]:[(404-378)/98,39/58],
+    box:crop.map((n,i)=>n/(i%2?1098:790)),sha256:createHash('sha256').update(png).digest('hex')};
   const originals=Object.fromEntries(art.layers.map(l=>[l.id,l]));
   const parts=await page.evaluate(async ({cut,idle,wings,hair})=>{
    const decode=async b=>{const im=new Image();im.src='data:image/png;base64,'+b;await im.decode();return im;};
