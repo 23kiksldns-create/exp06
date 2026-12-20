@@ -1,0 +1,444 @@
+name: EXP06 Spine
+
+on:
+  workflow_dispatch:
+    inputs:
+      snapshot:
+        description: 'Snapshot release tag (e.g. snap-78f2520)'
+        required: true
+        type: string
+      plan:
+        description: 'Plan name from qa/ci/PLANS.json (smoke, media, visual, safari, full, or single task)'
+        required: true
+        default: 'smoke'
+        type: string
+      parallel:
+        description: 'Adaptive max-parallel jobs (3..10, computed by ci.sh from 20 - busy across 8 repos)'
+        required: false
+        default: '4'
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  BASE_SNAPSHOT: 'snap-math-v2'
+
+jobs:
+  plan:
+    name: Build Matrix (${{ inputs.plan }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      matrix: ${{ steps.parse.outputs.matrix }}
+      post_matrix: ${{ steps.parse.outputs.post_matrix }}
+      has_post: ${{ steps.parse.outputs.has_post }}
+      parallel_count: ${{ steps.parse.outputs.parallel_count }}
+      commit: ${{ steps.parse.outputs.commit }}
+    steps:
+      - name: Ensure zstd
+        run: |
+          if ! command -v zstd >/dev/null 2>&1; then
+            sudo apt-get update -o Acquire::Retries=3 && sudo apt-get install -y --no-install-recommends zstd
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          path: patch
+          persist-credentials: false
+          clean: false
+      - name: Apply EXP06 source changes in CI
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.snapshot }}
+        run: |
+          set -euo pipefail
+          test "$TAG" = "snap-$(cut -c1-7 patch/REVISION)"
+          echo "Source $TAG"
+          cp -R patch/qa .
+
+      - name: Parse qa/ci/PLANS.json
+        id: parse
+        run: |
+          python3 - <<'EOF'
+          import json, os, sys
+          from pathlib import Path
+
+          plan_name = os.environ["PLAN_NAME"]
+          snapshot = os.environ["SNAPSHOT_TAG"]
+          plans_doc = json.loads(Path("qa/ci/PLANS.json").read_text(encoding="utf-8"))
+          plans = plans_doc.get("plans", plans_doc)
+          if plan_name not in plans:
+              print(f"ERROR: unknown plan '{plan_name}'. Available: {sorted(plans.keys())}", file=sys.stderr)
+              sys.exit(1)
+
+          plan = plans[plan_name]
+          def normalize(items):
+              out = []
+              for item in items:
+                  if isinstance(item, str):
+                      tid = item
+                      runner = "macos-latest" if tid == "safari" else "ubuntu-24.04"
+                  else:
+                      tid = item["id"]
+                      r = item.get("runner", "ubuntu-24.04")
+                      runner = "macos-latest" if tid == "safari" else ("ubuntu-24.04" if r == "ubuntu-latest" else r)
+                  out.append({"task": tid, "runner": runner})
+              return out
+
+          tasks = normalize(plan.get("tasks", []))
+          post_tasks = normalize(plan.get("post_tasks", []))
+          mac_count = sum(1 for t in tasks + post_tasks if "macos" in t["runner"])
+          if mac_count > 1:
+              print(f"ERROR: plan '{plan_name}' requests {mac_count} macOS jobs (max 1 per §13)", file=sys.stderr)
+              sys.exit(1)
+
+          commit = snapshot[5:] if snapshot.startswith("snap-") else snapshot
+          snap_meta = Path("qa/ci/SNAPSHOT.json")
+          if snap_meta.is_file():
+              try:
+                  commit = json.loads(snap_meta.read_text(encoding="utf-8")).get("commit", commit)
+              except Exception:
+                  pass
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"matrix={json.dumps({'include': tasks}, separators=(',', ':'))}\n")
+              fh.write(f"post_matrix={json.dumps({'include': post_tasks}, separators=(',', ':'))}\n")
+              fh.write(f"has_post={'true' if post_tasks else 'false'}\n")
+              fh.write(f"parallel_count={len(tasks)}\n")
+              fh.write(f"commit={commit}\n")
+
+          print("Parallel tasks:", json.dumps(tasks))
+          print("Post tasks:", json.dumps(post_tasks))
+          EOF
+        env:
+          PLAN_NAME: ${{ inputs.plan }}
+          SNAPSHOT_TAG: ${{ inputs.snapshot }}
+
+  run:
+    name: Task · ${{ matrix.task }}
+    needs: plan
+    if: needs.plan.outputs.parallel_count != '0'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(inputs.parallel || '4') }}
+      matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
+    steps:
+      - name: Ensure zstd & ffmpeg
+        run: |
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v zstd >/dev/null 2>&1; then
+              sudo apt-get update -o Acquire::Retries=3 && sudo apt-get install -y --no-install-recommends ffmpeg zstd
+            fi
+          else
+            if ! command -v zstd >/dev/null 2>&1; then brew install zstd; fi
+            if ! command -v ffmpeg >/dev/null 2>&1; then brew install ffmpeg; fi
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          path: patch
+          persist-credentials: false
+          clean: false
+      - name: Apply EXP06 source changes in CI
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.snapshot }}
+        run: |
+          set -euo pipefail
+          test "$TAG" = "snap-$(cut -c1-7 patch/REVISION)"
+          echo "Source $TAG"
+          mkdir -p .snap
+          gh release download snap-a82c941 --repo "$GITHUB_REPOSITORY" --pattern '*.tar.zst' --dir .snap
+          echo "d2f78d781c5fa42ccdaefdd6c8899d2c30b699da82e85dfb7b5457e8ce9ce8df  .snap/snap-a82c941.tar.zst" | shasum -a 256 -c -
+          tar --zstd -xf .snap/*.tar.zst code qa requirements DELIVERY
+          cp -R patch/code patch/qa .
+          mkdir -p .base
+          gh release download "$BASE_SNAPSHOT" --repo "$GITHUB_REPOSITORY" --pattern '*.tar.zst' --dir .base
+          tar --zstd -xf .base/*.tar.zst artifacts/math/fast-mobile-premium
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Cache Python pip
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-exp06-v1
+
+      - name: Install Python deps
+        run: python3 -m pip install --quiet zstandard pillow numpy
+
+      - name: Cache Playwright package & browsers
+        id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            .ci-pw
+            ~/.cache/ms-playwright
+            ~/Library/Caches/ms-playwright
+          key: ${{ runner.os }}-playwright-latest-v2
+
+      - name: Install Playwright & browsers (chromium, webkit)
+        run: |
+          mkdir -p .ci-pw
+          if [ ! -d ".ci-pw/node_modules/playwright" ]; then
+            if [ ! -f .ci-pw/package.json ]; then echo '{"name":"ci-pw","private":true}' >.ci-pw/package.json; fi
+            npm --prefix .ci-pw install --no-audit --no-fund playwright playwright-core
+          fi
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            npx --prefix .ci-pw playwright install-deps chromium webkit
+          fi
+          npx --prefix .ci-pw playwright install chromium webkit
+          ln -sfn "${{ github.workspace }}/.ci-pw/node_modules" "${{ github.workspace }}/node_modules"
+
+      - name: Execute qa/ci/run.sh ${{ matrix.task }}
+        env:
+          NODE_PATH: ${{ github.workspace }}/.ci-pw/node_modules
+          CI_SNAPSHOT: ${{ inputs.snapshot }}
+          CI_PLAN: ${{ inputs.plan }}
+          CI_COMMIT: ${{ needs.plan.outputs.commit }}
+          CI_RUNNER: ${{ matrix.runner }}
+          CI_RUN_ID: ${{ github.run_id }}
+          QA_TASK: ${{ matrix.task }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          log_file="$(mktemp "$RUNNER_TEMP/qa-output.XXXXXXXX")"
+          bash qa/ci/run.sh "$QA_TASK" 2>&1 | tee "$log_file"
+          python3 - "$log_file" <<'PY_QA'
+          import json, os, pathlib, re, sys
+          failed = False
+          def reject(where):
+              global failed
+              failed = True
+              print("::error::pass=false in " + where)
+          def scan(obj, where):
+              if isinstance(obj, dict):
+                  for k, v in obj.items():
+                      if k.lower() == "pass" and v is False:
+                          reject(where)
+                      scan(v, where)
+              elif isinstance(obj, list):
+                  for item in obj:
+                      scan(item, where)
+          # Scan the current task's structured results and raw output, including pretty JSON.
+          pattern = re.compile(rb"""(?<![\w-])["']?pass["']?\s*:\s*false\b""", re.I)
+          def check_log(p):
+              with p.open('rb') as f:
+                  carry = b''
+                  for chunk in iter(lambda: f.read(1024*1024), b''):
+                      data = carry + chunk
+                      if pattern.search(data):
+                          reject("task output")
+                          break
+                      carry = data[-512:]
+          check_log(pathlib.Path(sys.argv[1]))
+          for p in pathlib.Path("ci-results").rglob("*"):
+              if p.is_symlink() or not p.is_file():
+                  continue
+              ext = p.suffix.lower()
+              if ext == ".json":
+                  with p.open(encoding="utf-8-sig") as f:
+                      scan(json.load(f), "JSON result")
+              elif ext in (".jsonl", ".ndjson"):
+                  with p.open(encoding="utf-8-sig") as f:
+                      for line in f:
+                          if line.strip():
+                              scan(json.loads(line), "JSONL result")
+              elif ext in (".log", ".txt"):
+                  check_log(p)
+          sys.exit(int(failed))
+          PY_QA
+
+      - name: Upload ci-results (${{ matrix.task }})
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-results-${{ matrix.task }}
+          path: ci-results/
+          retention-days: 7
+          if-no-files-found: warn
+
+      - name: Compute 17f proof digest
+        id: proof
+        if: success()
+        run: |
+          for f in qa/ADMISSION.json qa/INDEPENDENT.json; do
+            if [ -f "$f" ]; then
+              DIG=$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$f")
+              echo "file=$f" >> "$GITHUB_OUTPUT"
+              echo "digest=$DIG" >> "$GITHUB_OUTPUT"
+              echo "17F_PROOF_ARTIFACT file=$f name=av-$DIG"
+              break
+            fi
+          done
+
+      - name: Upload 17f proof artifact
+        if: steps.proof.outputs.digest != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: av-${{ steps.proof.outputs.digest }}
+          path: ${{ steps.proof.outputs.file }}
+          retention-days: 14
+          if-no-files-found: error
+
+  post:
+    name: Post · ${{ matrix.task }}
+    needs: [plan, run]
+    if: "!cancelled() && !failure() && needs.plan.outputs.has_post == 'true' && needs.plan.result == 'success' && (needs.run.result == 'success' || needs.plan.outputs.parallel_count == '0')"
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(inputs.parallel || '4') }}
+      matrix: ${{ fromJson(needs.plan.outputs.post_matrix) }}
+    steps:
+      - name: Ensure zstd
+        run: |
+          if ! command -v zstd >/dev/null 2>&1; then
+            sudo apt-get update -o Acquire::Retries=3 && sudo apt-get install -y --no-install-recommends zstd
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          path: patch
+          persist-credentials: false
+          clean: false
+      - name: Apply EXP06 source changes in CI
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.snapshot }}
+        run: |
+          set -euo pipefail
+          test "$TAG" = "snap-$(cut -c1-7 patch/REVISION)"
+          echo "Source $TAG"
+          mkdir -p .snap
+          gh release download snap-a82c941 --repo "$GITHUB_REPOSITORY" --pattern '*.tar.zst' --dir .snap
+          echo "d2f78d781c5fa42ccdaefdd6c8899d2c30b699da82e85dfb7b5457e8ce9ce8df  .snap/snap-a82c941.tar.zst" | shasum -a 256 -c -
+          tar --zstd -xf .snap/*.tar.zst code qa requirements DELIVERY
+          cp -R patch/code patch/qa .
+          mkdir -p .base
+          gh release download "$BASE_SNAPSHOT" --repo "$GITHUB_REPOSITORY" --pattern '*.tar.zst' --dir .base
+          tar --zstd -xf .base/*.tar.zst artifacts/math/fast-mobile-premium
+
+      - name: Download parallel task artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: ci-results-*
+          path: .ci-incoming
+          merge-multiple: true
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Python deps
+        run: python3 -m pip install --quiet zstandard pillow numpy
+
+      - name: Execute qa/ci/run.sh ${{ matrix.task }}
+        env:
+          CI_INCOMING_DIR: ${{ github.workspace }}/.ci-incoming
+          CI_SNAPSHOT: ${{ inputs.snapshot }}
+          CI_PLAN: ${{ inputs.plan }}
+          CI_COMMIT: ${{ needs.plan.outputs.commit }}
+          CI_RUNNER: ${{ matrix.runner }}
+          CI_RUN_ID: ${{ github.run_id }}
+          QA_TASK: ${{ matrix.task }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          log_file="$(mktemp "$RUNNER_TEMP/qa-output.XXXXXXXX")"
+          bash qa/ci/run.sh "$QA_TASK" 2>&1 | tee "$log_file"
+          python3 - "$log_file" <<'PY_QA'
+          import json, os, pathlib, re, sys
+          failed = False
+          def reject(where):
+              global failed
+              failed = True
+              print("::error::pass=false in " + where)
+          def scan(obj, where):
+              if isinstance(obj, dict):
+                  for k, v in obj.items():
+                      if k.lower() == "pass" and v is False:
+                          reject(where)
+                      scan(v, where)
+              elif isinstance(obj, list):
+                  for item in obj:
+                      scan(item, where)
+          # Scan the current task's structured results and raw output, including pretty JSON.
+          pattern = re.compile(rb"""(?<![\w-])["']?pass["']?\s*:\s*false\b""", re.I)
+          def check_log(p):
+              with p.open('rb') as f:
+                  carry = b''
+                  for chunk in iter(lambda: f.read(1024*1024), b''):
+                      data = carry + chunk
+                      if pattern.search(data):
+                          reject("task output")
+                          break
+                      carry = data[-512:]
+          check_log(pathlib.Path(sys.argv[1]))
+          for p in pathlib.Path("ci-results").rglob("*"):
+              if p.is_symlink() or not p.is_file():
+                  continue
+              ext = p.suffix.lower()
+              if ext == ".json":
+                  with p.open(encoding="utf-8-sig") as f:
+                      scan(json.load(f), "JSON result")
+              elif ext in (".jsonl", ".ndjson"):
+                  with p.open(encoding="utf-8-sig") as f:
+                      for line in f:
+                          if line.strip():
+                              scan(json.loads(line), "JSONL result")
+              elif ext in (".log", ".txt"):
+                  check_log(p)
+          sys.exit(int(failed))
+          PY_QA
+
+      - name: Upload ci-results (${{ matrix.task }})
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-results-${{ matrix.task }}
+          path: ci-results/
+          retention-days: 7
+          if-no-files-found: warn
+
+      - name: Compute 17f proof digest
+        id: proof
+        if: success()
+        run: |
+          for f in qa/ADMISSION.json qa/INDEPENDENT.json; do
+            if [ -f "$f" ]; then
+              DIG=$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$f")
+              echo "file=$f" >> "$GITHUB_OUTPUT"
+              echo "digest=$DIG" >> "$GITHUB_OUTPUT"
+              echo "17F_PROOF_ARTIFACT file=$f name=av-$DIG"
+              break
+            fi
+          done
+
+      - name: Upload 17f proof artifact
+        if: steps.proof.outputs.digest != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: av-${{ steps.proof.outputs.digest }}
+          path: ${{ steps.proof.outputs.file }}
+          retention-days: 14
+          if-no-files-found: error

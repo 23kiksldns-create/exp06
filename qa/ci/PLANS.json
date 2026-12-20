@@ -1,0 +1,85 @@
+{
+  "schema": "exp06.ci-plans.v1",
+  "plans": {
+    "spine_probe": {"tasks":["spine_probe"]},
+    "smoke": {
+      "description": "Build + 189 unit tests + game opens + 20 Chromium rounds with exact balance/win/currency verification",
+      "tasks": ["smoke"]
+    },
+    "media": {
+      "description": "Remaster all 42 audio files (AUDIO-CHECK.json) + render 10s v3 intro video & 5K poster + verify build",
+      "tasks": ["media_build"]
+    },
+    "video_refresh": {
+      "description": "Re-render 10s v3 intro video & 5K poster only (keeps 10/10 audio untouched)",
+      "tasks": ["video_refresh"]
+    },
+    "visual": {
+      "description": "All visual, pixel-density, occlusion, hostile-network, intro, transition, webkit-edges, compare sheets, RGS 10k, platform, optimization",
+      "tasks": ["visual_gates", "compare_and_videos", "rgs_and_platform"]
+    },
+    "safari": {
+      "description": "macOS runner WebKit/Safari + Chrome verification (mac-check + 20 WebKit rounds + webkit-edges)",
+      "tasks": [{ "id": "safari", "runner": "macos-latest" }]
+    },
+    "polish": {
+      "description": "Fast parallel refresh of visual_gates (webkit-edges), compare_and_videos (25-symbol bonus shot), and macOS safari trace",
+      "tasks": ["visual_gates", "compare_and_videos", { "id": "safari", "runner": "macos-latest" }]
+    },
+    "full": {
+      "description": "Complete Readiness Criteria v3 parallel matrix + macOS Safari + SELF-CHECK aggregation",
+      "tasks": [
+        "visual_gates",
+        "compare_and_videos",
+        "rgs_and_platform",
+        "campaign_cr_1a",
+        "campaign_cr_1b",
+        "campaign_cr_2a",
+        "campaign_cr_2b",
+        "campaign_wk_1a",
+        "campaign_wk_1b",
+        "campaign_wk_2a",
+        "campaign_wk_2b",
+        "monkey_cr",
+        "monkey_wk",
+        "clean_passes",
+        "package_verify",
+        { "id": "safari", "runner": "macos-latest" }
+      ],
+      "post_tasks": ["aggregate"]
+    },
+    "visual_gates": { "tasks": ["visual_gates"] },
+    "compare_and_videos": { "tasks": ["compare_and_videos"] },
+    "rgs_and_platform": { "tasks": ["rgs_and_platform"] },
+    "package_verify": { "tasks": ["package_verify"] },
+    "clean_passes": { "tasks": ["clean_passes"] },
+    "verify_perf_safari": {
+      "description": "Fast 3-job verification of perf/RGS/platform, 2 clean consecutive passes, and macOS Safari/WebKit",
+      "tasks": ["rgs_and_platform", "clean_passes", { "id": "safari", "runner": "macos-latest" }]
+    },
+    "final_verify": {
+      "description": "Final 3-job verification: 2 consecutive clean passes, package pack+verify+restore, and macOS Safari/WebKit",
+      "tasks": ["clean_passes", "package_verify", { "id": "safari", "runner": "macos-latest" }]
+    },
+    "clean_and_safari": {
+      "description": "Fast 2-job verification: 2 consecutive clean passes (Ubuntu) + macOS Safari/WebKit check",
+      "tasks": ["clean_passes", { "id": "safari", "runner": "macos-latest" }]
+    },
+    "r4_verify": {
+      "description": "Post-R4-01 5-job parallel verification: visual_gates + rgs_and_platform + package_verify + clean_passes + macOS safari (incl. 6x 425x812 WebKit head-intact regression)",
+      "tasks": ["visual_gates", "rgs_and_platform", "package_verify", "clean_passes", { "id": "safari", "runner": "macos-latest" }]
+    },
+    "spline_verify": {
+      "description": "Fast 5-job spline-only + continuous-rig + zero-video + macOS 6x WebKit portrait first-frame verification",
+      "tasks": ["visual_gates", "compare_and_videos", "rgs_and_platform", "package_verify", { "id": "safari", "runner": "macos-latest" }]
+    },
+    "verify_17f": {
+      "description": "Targeted 3-job verification: perf-v2 + RGS/platform, package_verify + 17f/17i 13-scene admission trace, and macOS Safari/WebKit 6x portrait head",
+      "tasks": ["rgs_and_platform", "package_verify", { "id": "safari", "runner": "macos-latest" }]
+    },
+    "independent": {
+      "description": "Independent reviewer §17f/§17i scene verification from committed frontend.zip -> qa/INDEPENDENT.json (av-<sha256>)",
+      "tasks": ["admission_independent"]
+    }
+  }
+}
