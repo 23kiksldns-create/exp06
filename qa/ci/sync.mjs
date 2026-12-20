@@ -48,7 +48,7 @@ function install(){
  };
  const entry=e=>e&&({index:e.trackIndex,clip:e.animation.name,trackTime:e.trackTime,time:e.getAnimationTime(),loop:e.loop,
    alpha:e.alpha,mixDuration:e.mixDuration,mixTime:e.mixTime,timeScale:e.timeScale,mixingFrom:entry(e.mixingFrom)});
- let active;
+ let active,grid;
  window.__spinePose=({skeleton,state},form,scene)=>{
    const joints=['character_f_hand','character_body21','character_bird','character_f_leg5'].map(name=>{
      const p=skeleton.findBone(name).appliedPose;return [name,p.worldX,p.worldY];
@@ -62,6 +62,14 @@ function install(){
  };
  window.hook=async()=>{
    const {SpineScene}=await import('./lib/presentation/spine.js');
+   // API.state reads Board.boardString synchronously. Take the live grid
+   // at that point, including replacements after each cascade.
+   const {Board}=await import('./lib/presentation/board.js');
+   const stringify=Board.prototype.boardString;
+   Board.prototype.boardString=function(...args){
+     grid=this.grid;
+     return stringify.apply(this,args);
+   };
    const original=SpineScene.prototype.stepAndRender;
    SpineScene.prototype.stepAndRender=function(...args){
      const result=original.apply(this,args);
@@ -87,19 +95,34 @@ function install(){
    const actor=rows[0];
    if(!actor||Math.abs(actor.sampleTime-now)>.0001)throw Error('no rendered actor '+tick+' '+now);
    const api=window.__exp06,scene=window.liveScene;
-   const state={},layers={},cells={};
+   const {life,rounds}=api.state;
+   const state={},layers={},cells={},cellSource={},board=Array(25).fill(null);
    if(!intro&&scene){
      for(const [key,v] of Object.entries(scene.views)){
        layers[key]=v.state.tracks.map(entry);
        state[key]=v.state.tracks.map(t=>t&&[t.animation.name,t.trackTime]);
      }
-     let i=0;
-     for(const [el,{v}] of scene.cells)if(el.isConnected)cells['cell'+i++]=v.state.tracks.map(t=>t&&[t.animation.name,t.trackTime]);
+     if(!grid)throw Error('missing board grid');
+     const stage=document.querySelector('#boardStage').getBoundingClientRect();
+     for(let row=0;row<5;row++)for(let col=0;col<5;col++){
+       const cell=grid[col]?.[row],el=cell?.el.firstElementChild;
+       if(!el?.isConnected||!el.checkVisibility({opacityProperty:true,visibilityProperty:true}))continue;
+       const box=el.getBoundingClientRect();
+       if(Math.min(box.right,stage.right,innerWidth)<=Math.max(box.left,stage.left,0)||
+          Math.min(box.bottom,stage.bottom,innerHeight)<=Math.max(box.top,stage.top,0))continue;
+       if(cell.col!==col||cell.row!==row)throw Error('grid position mismatch');
+       const live=scene.cells.get(el),v=(live??scene.static[cell.sym])?.v;
+       if(!v?.state.tracks[0])throw Error('missing symbol track '+cell.sym);
+       const key=col+','+row;
+       cells[key]=v.state.tracks.map(t=>t&&[t.animation.name,t.trackTime,t.alpha,t.loop]);
+       cellSource[key]=live?'live':'static';
+       board[row*5+col]=key;
+     }
    }
    state.character=actor.mix.map(t=>t&&[t.clip,t.trackTime]);
    return {tick,ms:tick*1000/60,now,scene:intro?'splash':'main',form:actor.form,skeleton:actor.skeleton,
-     state,cells,characterTracks:actor.mix,joints:actor.joints,actors:rows,layers,
-     life:api.state.life,rounds:api.state.rounds,pose:api.hero().pose,phase:document.querySelector('#app').className,
+     state,cells,cellSource,boardCols:5,boardOrder:'row-major, top-left',board,characterTracks:actor.mix,joints:actor.joints,actors:rows,layers,
+     life,rounds,pose:api.hero().pose,phase:document.querySelector('#app').className,
      overlay:document.querySelector('#overlay>div')?.className};
  };
  window.verifyDraw=()=>generation;
@@ -142,13 +165,16 @@ try{
    if(tick===114)await click(tick,'#splashPlay');
    if(tick===146)await click(tick,'#btnTurbo');
    if(tick===166)await click(tick,'#btnSpin');
-   if(tick===450&&await page.evaluate(()=>window.__exp06.state.life==='PRESENTING'&&!window.__exp06.state.skip)){
+   if(tick===450&&!bonus&&await page.evaluate(()=>window.__exp06.state.life==='PRESENTING'&&!window.__exp06.state.skip)){
      await click(tick,'#btnSpin');
    }
    if(tick>400&&!bonus&&await page.evaluate(()=>!window.__exp06.state.busy&&window.__exp06.state.rounds===1)){
      books.push(await force('HALO_AWAKENING',1,150,false));
      await click(tick,'#btnModes');
      await click(tick,'.mode[data-m="HALO_AWAKENING"]');await click(tick,'button[data-a="ok"]');bonus=true;
+   }
+   if(tick===1130&&bonus&&await page.evaluate(()=>window.__exp06.state.life==='PRESENTING'&&!window.__exp06.state.skip)){
+     await click(tick,'#btnSpin');
    }
    const sample=await page.evaluate(async tick=>{await window.advance();return window.readPose(tick);},tick);
    tracks.samples.push(sample);
@@ -160,15 +186,28 @@ try{
      const sha256=digest(png);
      if(seen.has(sha256))record.duplicateFrames.push(index);seen.add(sha256);
      writeFileSync(join(stage,String(index).padStart(4,'0')+'.png'),png);
-     tracks.frames.push({index,tick,ms:sample.ms,sha256,draw:sample.actors[0].draw});
+     const sampleSHA=digest(JSON.stringify(sample));
+     tracks.frames.push({index,tick,ms:sample.ms,sha256,sampleSHA,draw:sample.actors[0].draw,draws:sample.actors.map(row=>row.draw)});
+     const clip=sample.characterTracks[0];
+     if(sample.scene==='main'&&clip.clip==='win'){
+       const key=sample.form+(clip.trackTime>=1.15?'-peak':'-start');
+       const shots=record.detailFrames??={};
+       if(!shots[key]){shots[key]={index,tick,sha256,sampleSHA};writeFileSync(join(out,'detail-'+key+'.png'),png);}
+     }
      if(index%100===0)console.log('Exposure',index,sample.scene,sample.form,sample.pose,sample.life);
      record.frames++;
    }
    if(record.errors.length)throw Error('page '+record.errors[0]);
  }
+ const occupied=tracks.samples.map(s=>s.board.filter(Boolean).length);
+ record.fullBoards=occupied.filter(n=>n===25).length;
+ if(!record.fullBoards||tracks.samples.some(s=>s.board.length!==25||s.board.some((k,i)=>k!==null&&
+   (s.scene==='splash'||k!==i%5+','+Math.floor(i/5)||!s.cells[k]?.[0]))))throw Error('board mapping');
  const ledger=(await mock('snapshot')).ledger;
- if(!ledger[0]?.settled||ledger[0].mode!=='BASE'||ledger[1]?.mode!=='HALO_AWAKENING'||ledger[0].betID===ledger[1].betID)record.errors.push('ledger mismatch');
+ if(ledger.length!==2||!ledger[1]?.settled||!ledger[0]?.settled||ledger[0].mode!=='BASE'||ledger[1]?.mode!=='HALO_AWAKENING'||ledger[0].betID===ledger[1].betID)record.errors.push('ledger mismatch');
  record.books=books;record.ledger=ledger;
+ record.devilTicks=tracks.samples.filter(s=>s.skeleton==='main/character/devil').length;
+ if(record.devilTicks<120||!tracks.samples.some(s=>s.state.screens?.[0]?.[0]==='bonus_intro'))record.errors.push('incomplete bonus transition');
  if(!bonus||books.some((b,i)=>String(ledger[i]?.bookId)!==String(b))||!tracks.samples.some(s=>s.skeleton==='main/character/devil'))throw Error('missing real bonus');
  const video=join(out,'EXP06-'+width+'x'+height+'.mp4');
  execFileSync('ffmpeg',['-v','error','-framerate','30','-i',stage+'/%04d.png','-frames:v','600','-c:v','libx264','-preset','fast','-crf','15','-pix_fmt','yuv444p',video]);

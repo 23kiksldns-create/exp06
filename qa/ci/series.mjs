@@ -36,6 +36,7 @@ export async function series({page,baseUrl,sid,fps,out,id,shot}){
         }
         pts.push([name,uv[index],uv[index+1],xy[index],xy[index+1]]);
       }
+      pts.push(['painted',...meta.probe,...meta.point]);
       frame.layers[id]={pts,alpha,min:d.density,worst:d.triangle};
       const key=frame.form+'/'+frame.pose+'/'+id;
       series.min[key]=Math.min(series.min[key]??Infinity,d.density);
@@ -50,7 +51,7 @@ export async function series({page,baseUrl,sid,fps,out,id,shot}){
       const points=[];
       for(const layer of c[scene.form]){
         const {id,slot,xy}=layer;
-        if(id==='blink'||slot.appliedPose.color.a===0)continue;
+        if(id.startsWith('blink')||slot.appliedPose.color.a===0)continue;
         if(projectLayer(s,layer))for(const i of layer.indices)points.push(xy[2*i],xy[2*i+1]);
       }
       return points;
@@ -151,7 +152,7 @@ export async function series({page,baseUrl,sid,fps,out,id,shot}){
     const {frames,seams,min,scenes,issues}=window.series;
     const maxSeam=Math.max(...seams.map(s=>s.px)),minDensity=Math.min(...Object.values(min));
     const forms=[...new Set(frames.map(f=>f.form))],clips=[...new Set(frames.map(f=>f.clip))];
-    for(const f of frames)if(!['wingL','wingR','hair','arm','body','legs','upper','hand','head'].every(id=>f.layers[id]?.alpha>0)){issues.push('missing layer at '+f.n);break;}
+    for(const f of frames)if(!['wingL','wingR','hair','arm','body','legs','upper','hand','head','frontHair','backLeg','backUpper','backArm','backHand','skirt','mouth','eye','backEye'].every(id=>f.layers[id]?.alpha>0)){issues.push('missing layer at '+f.n);break;}
     const peaks={},stages={};
     for(const {clip,layers} of window.series.labels)for(const l of layers){
       peaks[l.slot]=Math.max(peaks[l.slot]||0,l.scale);

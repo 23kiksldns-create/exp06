@@ -20,7 +20,7 @@ from PIL import Image
 native=json.load(open('build/native/vectors.json'))
 slots=json.load(open('build/native/slots.json'))
 parts={Path(l['src']).name:l for spec in slots.values() for l in spec['layers']}
-lids={Path(spec['blink']['src']).name:spec['blink'] for spec in slots.values()}
+lids={Path(l['src']).name:l for spec in slots.values() for l in (spec['blink'],spec['blinkBack'])}
 sources={}
 for f in (root/'assets/art').iterdir():
  size=list(Image.open(f).size)
@@ -35,11 +35,22 @@ for f in (root/'assets/art').iterdir():
   with Image.open(f) as cut, Image.open(master) as idle:
    assert cut.size==idle.size
    count=0
-   for a,b in zip(cut.convert('RGBA').getdata(),idle.convert('RGBA').getdata()):
+   face={}
+   if layer['id']=='head':
+    for feature in ('eye','backEye','mouth'):
+     with Image.open(f.with_name(f.name.replace('_head.png','_'+feature+'.png'))) as detail:
+      for i,pixel in enumerate(detail.convert('RGBA').getdata()):
+       if pixel[3]:
+        assert i not in face
+        face[i]=pixel
+   for i,(a,b) in enumerate(zip(cut.convert('RGBA').getdata(),idle.convert('RGBA').getdata())):
+    if i in face:
+     assert a[3]==b[3] and all(abs(x-y)*a[3]<=255 for x,y in zip(a,(248,211,202,b[3])))
+     a=face.pop(i)
     if a[3]:
      assert a[3]==b[3] and all(abs(x-y)*a[3]<=255 for x,y in zip(a,b)),(f,a,b)
      count+=1
-   assert count==layer['count']
+   assert not face and count==layer['count']
   kind='H09 native cut '+layer['master']
  elif f.name.startswith('heroine_'):
   assert size==[790,1098] and f.read_bytes()==(Path('assets/owner-final/heroine-h09')/f.name).read_bytes()

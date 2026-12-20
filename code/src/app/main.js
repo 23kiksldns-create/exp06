@@ -511,6 +511,9 @@ function closeSplash(instant = false) {
   clearTimeout(splashAutoTimer);
   $('app')?.classList.remove('booting');
   bgFx.start();
+  // First render the field. A bonus requested sooner already awaits the
+  // same memoized loader in bonusScene, including interrupted restores.
+  requestAnimationFrame(()=>setTimeout(loadBonusArt,420));
   const sp = $('splash');
   if (splashScene) { splashScene.stop(); hero.stepAndRender(0); }
   const cleanup = () => {
@@ -569,15 +572,6 @@ function preloadAndDecode(urls, timeoutMs = 6000) {
     return decodeImgEl(img, timeoutMs);
   }));
 }
-function rigUrls(rig) {
-  if (!rig) return [];
-  const out = [];
-  for (const l of rig.layers || []) if (l && l.src) out.push(l.src);
-  for (const f of Object.values(rig.faces || {})) if (f && f.src) out.push(f.src);
-  if (rig.blink && rig.blink.src) out.push(rig.blink.src);
-  for (const m of Object.values(rig.mouths || {})) if (m && m.src) out.push(m.src);
-  return out;
-}
 async function readyFontsAndBase() {
   const a = G.skin && G.skin.assets ? G.skin.assets : {};
   const urls = [
@@ -589,8 +583,7 @@ async function readyFontsAndBase() {
     a.chestOpen,
     a.logoCrest,
     ...(a.heroineRig ? [] : [a.heroine]),
-    ...Object.values(a.symbols || {}),
-    ...rigUrls(a.heroineRig?.heroine)
+    ...Object.values(a.symbols || {})
   ];
   const fonts = document.fonts?.ready ? Promise.race([document.fonts.ready.catch(() => {}), new Promise((r) => setTimeout(r, 2500))]) : Promise.resolve();
   await Promise.all([fonts, preloadAndDecode(urls)]);
@@ -1153,10 +1146,9 @@ async function boot() {
     G.cfg = await (await fetch('./game-config.json')).json();
     applySkin(G.cfg.skin);
     layout();
-    await hero.ready;
   } catch (e) { console.error(e); hud.toast('Asset load failed'); return; }
   const readyAssets = readyFontsAndBase();
-  readyAssets.then(() => setTimeout(() => loadBonusArt(), 150));
+  try { await hero.ready; } catch (e) { console.error(e); hud.toast('Asset load failed'); return; }
   board.showBoardInstant(G.cfg.idleBoard);
   board.resetVaults('ALL5');
   window.__exp06 = { layout: () => G.layout, get state() { return { life: G.life && G.life.state, skip:clock.skip, busy: G.busy, auto: G.auto, mode: G.spinMode, bet: String(baseMicro()), balance: G.life && G.life.balance, rounds: G.rounds, board: board.boardString(), pose: hero && hero.pose, replay: !!G.replay, bonusLoaded: !!G.bonusDone }; }, hero: () => (hero && hero.info ? hero.info() : { type: 'raster', pose: hero && hero.pose }), splash: () => (splashScene ? splashScene.info() : { splineOnly: true, videoElements: 0, active: false, disposed: true }), splashWaitReady: (ms = 8000) => (splashScene ? splashScene.waitReady(ms) : Promise.resolve(null)), splashPause: (p) => { if (splashScene) { if (p) splashScene.stop(); else splashScene.start(); } return splashScene?.info?.() || null; }, splashSeek: (tSec, stepDt) => { if (splashScene) splashScene.renderAt(Number(tSec) || 0, Number(stepDt) || (1 / 30)); return splashScene?.info?.() || null; }, splashStep: (dt) => { if (splashScene) splashScene.stepAndDraw(Number(dt) || 0); return splashScene?.info?.() || null; }, splashSwitch: (a, d) => { if (splashScene) splashScene.switchPoses(a, d); return splashScene?.info?.() || null; }, heroPause: (p) => { if (!hero) return null; if (p) hero.stop(); else hero.start(); return hero.info?.() || null; }, heroCancelPose: () => { if (hero?.cancelPose) hero.cancelPose(); return hero?.info?.() || null; }, heroStep: (dt = 0) => { if (hero?.stepAndRender) hero.stepAndRender(Number(dt) || 0); return hero?.info?.() || null; }, heroTestPose: (pose, steps = 0, dt = 1 / 60, snap = false) => (hero?.applyTestPose ? hero.applyTestPose(pose, steps, dt, snap) : null), loadBonusArt: () => loadBonusArt(), audio: () => audio.state(), frames: () => fx.frameStats(), lastRound: () => G.lastRound && { betID: G.lastRound.betID, mode: G.lastRound.mode, payoutMultiplier: G.lastRound.payoutMultiplier, presented: G.lastRound.presented }, win: () => $('win').textContent, balanceText: () => $('balance').textContent };

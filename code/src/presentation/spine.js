@@ -32,10 +32,20 @@ function view(data){
 }
 const images=new Map(),pending=new Map();
 function prepare(parts){
-  return Promise.all(parts.map(({src})=>{
+  return Promise.all(parts.map(({src,trim,source})=>{
     if(!pending.has(src)){
       const im=new Image();im.src=src;
-      pending.set(src,im.decode().then(()=>images.set(src,im)));
+      pending.set(src,im.decode().then(async()=>{
+        if(im.naturalWidth!==source[0]||im.naturalHeight!==source[1])throw Error('Incorrect native size '+src);
+        let bitmap=im;
+        if(trim&&typeof createImageBitmap==='function'){
+          // Copy only the opaque bounds and a transparent mipmap gutter.
+          // No resize options. The splash and field reuse the same pixels.
+          try{bitmap=await createImageBitmap(im,...trim);}catch{/* untrimmed fallback */}
+          if(bitmap!==im&&(bitmap.width!==trim[2]||bitmap.height!==trim[3]))throw Error('Scaled crop '+src);
+        }
+        images.set(src,{bitmap,trimmed:bitmap!==im});
+      }));
     }
     return pending.get(src);
   }));
@@ -119,6 +129,7 @@ export class SpineScene {
         const slot=symbolSlots[i]??v.skeleton.slots.findIndex(s=>s.appliedPose.getAttachment()?.sequence&&/bonus|scatter/i.test(s.data.name));
         return {v,slot,box:slot>=0?extent(v,slot):null};
       });
+      this.stage=new Stage(this.canvas);
       await prepare(views.character.angel);
       this.initialized=true;
     });

@@ -21,13 +21,39 @@ const curves=new S.AnimationStateData(data);
 curves.setMix('idle','win',.1);curves.setMix('win','idle',.1);
 const result={repeats:0,changes:[],maxJump:0,height:MAX_PHYSICAL_HEIGHT,samples:0,worst:{},pass:true};
 const heat={},contours=new Map();
+// Physical positions on the rendered triangles. Remove translation and
+// rotation using two solid bodice landmarks, leaving relative garment motion.
+result.motion={};
+function relativeMotion(layers,t,schedule,fps,speed,origin){
+  for(const form of ['angel','devil']){
+    const parts=layers.filter(l=>l.src.includes('_'+form+'_'));
+    const torso=parts.find(l=>l.id==='body');
+    const base=texturePoint(torso,torso.probe);
+    const offset=form==='angel'?[-16,22]:[16,22];
+    const ref=texturePoint(torso,[torso.probe[0]+offset[0]/790,torso.probe[1]+offset[1]/1098]);
+    const a=ref[0]-base[0],b=ref[1]-base[1],norm=Math.hypot(a,b);
+    for(const l of parts){
+      if(!l.slot.appliedPose.color.a)continue;
+      const p=texturePoint(l,l.probe);
+      if(!p||!(norm>0))throw Error('Missing motion sample '+l.src);
+      const x=p[0]-base[0],y=p[1]-base[1];
+      const u=(x*a+y*b)/norm,v=(y*a-x*b)/norm;
+      const id=form+'/'+l.id;
+      const start=origin[id]??={u,v,p};
+      const d=Math.hypot(u-start.u,v-start.v),raw=Math.hypot(p[0]-start.p[0],p[1]-start.p[1]);
+      const row=result.motion[id]??={samples:0,relative:0,motion:0};
+      row.samples++;row.motion=Math.max(row.motion,raw);
+      if(row.relative<d)Object.assign(row,{relative:d,t,schedule,fps,speed});
+    }
+  }
+}
 // Inside each opaque waist test the actual overlap of the two painted
 // strips in the output, in physical pixels, at each animation step.
 result.skirt={samples:0,minOverlap:Infinity};
 function skirt(layers,t,schedule,fps,speed){
   for(const form of ['angel','devil']){
     const get=id=>layers.find(l=>l.id===id&&l.src.includes('_'+form+'_'));
-    const upper=get('body'),lower=get('legs');
+    const upper=get('body'),lower=get('skirt');
     // Compare the actual alpha-bearing edges at the same projected X.
     // Use the central painted band to avoid confusing a scallop with a tear.
     function band(layer,y){
@@ -119,6 +145,7 @@ for(const [schedule,clips] of Object.entries(schedules))for(const fps of [30,60]
   }
   const original=inspect();
   result.bindings=original;
+  const origin={};
   let index=1;
   for(let n=0;n<=(clips.at(-1)[0]+1.5)*fps/speed;n++){
     const t=n*speed/fps;
@@ -171,6 +198,7 @@ for(const [schedule,clips] of Object.entries(schedules))for(const fps of [30,60]
       if(!result.worst[src]||result.worst[src].density>d.density)result.worst[src]={...d,fps,speed,t,schedule};
       result.samples++;if(!(d.density>=1))result.pass=false;
     }
+    relativeMotion(layers,t,schedule,fps,speed,origin);
     skirt(layers,t,schedule,fps,speed);
   }
   if(view.pendingReaction){(result.unresolved??=[]).push({schedule,fps,speed,...view.pendingReaction});result.pass=false;}
@@ -179,7 +207,8 @@ for(const [schedule,clips] of Object.entries(schedules))for(const fps of [30,60]
 result.pass&&=['idle','win'].every(to=>result.changes.some(c=>c.to===to&&c.from!==to));
 result.allBonePass=result.maxJump<=1;
 result.maxDelay=Math.max(...result.changes.map(c=>c.delay||0));
-result.pass&&=Object.keys(result.worst).length===20&&result.repeats>0&&result.maxJump<=1;
+result.pass&&=Object.keys(result.motion).length===40&&Object.values(result.motion).every(m=>m.motion>0);
+result.pass&&=Object.keys(result.worst).length===40&&result.repeats>0&&result.maxJump<=1;
 writeFileSync(join(process.argv[2],'strain.json'),JSON.stringify(heat));
 writeFileSync(join(process.argv[2],'sweep.json'),JSON.stringify(result,null,2));
 console.log('Boundary',result.maxVisible,result.maxContour,result.maxDelay,result.jump,result.unresolved);

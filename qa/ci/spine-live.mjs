@@ -200,6 +200,26 @@ async function main() {
       result.requests=loaded.slice();
       result.bytes=result.requests.reduce((sum,[,n])=>sum+n,0);
       result.transferSize=await page.evaluate(()=>performance.getEntriesByType('resource').reduce((n,r)=>n+r.transferSize,0));
+      await page.evaluate(async()=>{
+        const {Stage}=await import('./lib/presentation/spine-mesh.js');
+        const draw=Stage.prototype.draw,shots=window.h09Frames={};
+        const observe=window.__spinePose;
+        let actor;
+        window.__spinePose=(view,form,kind)=>{
+          observe(view,form,kind);
+          actor={form,kind,entry:view.state.tracks[0]};
+        };
+        Stage.prototype.draw=function(...args){
+          const result=draw.apply(this,args);
+          if(actor?.kind==='main'){
+            const {entry,form}=actor,clip=entry.animation.name;
+            const key=form+'-'+clip+(clip==='win'&&entry.trackTime>=1.15?'-peak':'');
+            if(!shots[key])shots[key]={form,clip,time:entry.trackTime,at:performance.now(),
+              renderer:this.gl?'webgl2':'canvas2d',png:this.canvas.toDataURL('image/png').split(',')[1]};
+          }
+          return result;
+        };
+      });
       await page.waitForTimeout(500);await shot('base');
       if(args.fps){
         const {series}=await import('./series.mjs');
@@ -216,6 +236,11 @@ async function main() {
       await shot('bonus');
       await page.waitForTimeout(Math.max(1800, args.film?21500-(Date.now()-start):0));
       }
+      result.details=await page.evaluate(()=>window.h09Frames);
+      for(const [key,detail] of Object.entries(result.details)){
+        writeFileSync(join(out,id+'-detail-'+key+'.png'),Buffer.from(detail.png,'base64'));
+        delete detail.png;
+      }
       Object.assign(result,await page.evaluate(()=>({metrics,unknown,pendingCanvas,events:window.__exp06.hero().events,trace})));
       writeFileSync(join(out,id+'-tracks.json'),JSON.stringify(result.trace));
       result.frames=result.trace.length;
@@ -223,7 +248,7 @@ async function main() {
       result.moving=['angel','devil'].map((f,i)=>result.forms[i].filter(x=>new Set(result.trace.map(s=>s.points[x]?.join(',')).filter(Boolean)).size>1));
       delete result.trace;
       result.min=Math.min(...Object.values(result.metrics).map(m=>m.min));
-      result.pass=(!args.fps||result.series?.pass===true)&&result.moving.every(x=>['torso','arm','legs','hair','wing_l','wing_r','upper','hand','head'].every(id=>x.some(src=>src.endsWith('_rig_'+id+'.png'))))&&result.min>=1&&!Object.keys(result.unknown).length&&result.readyMs<=(ENGINE==='webkit'?4000:3000)&&result.bytes>0&&result.bytes<=15000000;
+      result.pass=(!args.fps||result.series?.pass===true)&&result.moving.every(x=>['torso','arm','legs','hair','wing_l','wing_r','upper','hand','head','frontHair','backLeg','backUpper','backArm','backHand','skirt','mouth','eye','backEye'].every(id=>x.some(src=>src.endsWith('_rig_'+id+'.png'))))&&result.min>=1&&!Object.keys(result.unknown).length&&result.readyMs<=(ENGINE==='webkit'?4000:3000)&&result.bytes>0&&result.bytes<=15000000;
       console.log('Minimums',JSON.stringify(Object.fromEntries(Object.entries(result.metrics).filter(([,v])=>v.min<1.01).map(([k,v])=>[k,v.min]))),'unknown',result.unknown,'bytes',result.bytes);
       console.log(id,result.readyMs,result.min,result.moving.map(x=>x.length));
       const video=page.video();await ctx.close();

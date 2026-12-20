@@ -11,7 +11,12 @@ const placements={
  body:['body',-45,1120,.28],legs:['f_leg',120,458,.23],
  head:['head',-104,1725,.12],hair:['b_hair_3',-56,1510,.45],
  upper:['f_forearm',139,1222,1.14],arm:['f_arm',302,650,.67],
- hand:['f_hand',282,356,.65],blink:['f_eyelid_closed',-109,1642,.32]
+ hand:['f_hand',282,356,.65],
+ backLeg:['b_leg',-555,45,.19],skirt:['dress',158,611,.28],
+ backUpper:['b_forearm',-209,1085,.71],backArm:['b_arm',-541,1100,.73],backHand:['b_hand',-494,1358,1.05],
+ frontHair:['f_hair_3',181,1124,.26],
+ eye:['f_pupil',-90,1608,.74],backEye:['b_pupil',-241,1555,.7],mouth:['mouth',-160,1478,.67],
+ blink:['f_eyelid_closed',-109,1642,.32],blinkBack:['b_eyelid_closed',-261,1590,.32]
 };
 const quad=new Uint16Array([0,1,2,2,3,0]);
 function world(s,l){
@@ -46,7 +51,8 @@ export function texturePoint({indices,uv,xy},[u,v]){
   return null;
 }
 export function bind(s,rig){
-  return [...rig.layers,{...rig.blink,id:'blink'}].map(({id,box,src,source,probe,crop})=>{
+  const head=rig.layers.find(l=>l.id==='head').box;
+  return [...rig.layers,{...rig.blink,id:'blink'},{...rig.blinkBack,id:'blinkBack'}].map(({id,box,src,source,probe,crop})=>{
     const [name,cx,cy,units]=placements[id];
     const slot=s.findSlot('character_'+name),a=slot.appliedPose.getAttachment();
     if(!(a instanceof S.MeshAttachment||a instanceof S.RegionAttachment))throw Error('Missing native '+name);
@@ -68,6 +74,22 @@ export function bind(s,rig){
     if(crop)for(let i=0;i<uv.length;i+=2){
       uv[i]=(uv[i]-x)/w;uv[i+1]=(uv[i+1]-y)/h;
     }
+    if(!crop){
+      const left=Math.max(0,Math.floor(x*W)-16),top=Math.max(0,Math.floor(y*H)-16);
+      const width=Math.min(W,Math.ceil((x+w)*W)+16)-left,height=Math.min(H,Math.ceil((y+h)*H)+16)-top;
+      layer.trim=[left,top,width,height];
+      layer.trimUV=uv.map((n,i)=>i%2?(n*H-top)/height:(n*W-left)/width);
+    }
+    // Register the face details at constant offsets in their own slot
+    // bone coordinates. Spine itself transforms those offsets, so they
+    // rotate with the face without changing the bind vertices or weights.
+    if(['eye','backEye','mouth','blink','blinkBack'].includes(id)){
+      const dx=placements.head[1]+sign*(u-head[0]-head[2]/2)*W*2920/H-cx;
+      const dy=placements.head[2]-(v-head[1]-head[3]/2)*2920-cy;
+      const {a:A,b:B,c:C,d:D}=slot.bone.appliedPose,det=A*D-B*C;
+      if(!det)throw Error('singular face registration '+id);
+      layer.offset={x:(D*dx-B*dy)/det,y:(A*dy-C*dx)/det,dx,dy};
+    }
     return Object.assign(layer,{indices,sign,k:2920/H/units,probe:probe||[u,v],center:crop?[.5,.5]:[u,v],
       ox:(u-.5)*W*2920/H-sign*cx,oy:(.5-v)*2920+460-cy});
   });
@@ -78,7 +100,12 @@ export function projectLayer(s,l){
   if(p.getAttachment()!==a)throw Error('Unregistered attachment switch '+slot.data.name);
   world(s,l);
   const [x,y]=texturePoint(l,l.center);
-  const tx=ox+sign*x*(1-k),ty=oy+y*(1-k);
+  let tx=ox+sign*x*(1-k),ty=oy+y*(1-k);
+  if(l.offset){
+    const q=l.offset,m=slot.bone.appliedPose;
+    tx+=sign*(m.a*q.x+m.b*q.y-q.dx);
+    ty+=m.c*q.x+m.d*q.y-q.dy;
+  }
   for(let i=0;i<xy.length;i+=2){
     xy[i]=tx+sign*k*xy[i];
     xy[i+1]=ty+k*xy[i+1];
@@ -127,16 +154,18 @@ void main(){color=alpha*texture(tex,uv);}`);
   draw(s,layers,images,x,y,h,report){
     for(const layer of layers){
       const {xy,data,id,src,source,uv,indices,slot,a}=layer;
-      const im=images.get(src),alpha=projectLayer(s,layer);
-      if(!im||!alpha)continue;
+      const image=images.get(src),alpha=projectLayer(s,layer);
+      if(!image||!alpha)continue;
+      const {bitmap:im,trimmed}=image;
+      const gpuUV=trimmed?layer.trimUV:uv;
       for(let j=0;j<xy.length;j+=2){
         data[j*2]=xy[j]=x+xy[j]*h/2920;
         data[j*2+1]=xy[j+1]=y+(460-xy[j+1])*h/2920;
-        data[j*2+2]=uv[j];data[j*2+3]=uv[j+1];
+        data[j*2+2]=gpuUV[j];data[j*2+3]=gpuUV[j+1];
       }
-      if(report)report(src,xy,rasterMinimum({xy,uv,indices,width:im.naturalWidth,height:im.naturalHeight,sourceWidth:source[0],sourceHeight:source[1],dpr:devicePixelRatio}),{id,uv,indices,alpha,probe:layer.probe,point:texturePoint(layer,layer.probe),slot:slot.data.name,attachment:a.name});
+      if(report)report(src,xy,rasterMinimum({xy,uv:gpuUV,indices,width:im.width,height:im.height,sourceWidth:trimmed?layer.trim[2]:source[0],sourceHeight:trimmed?layer.trim[3]:source[1],dpr:devicePixelRatio}),{id,uv,indices,alpha,probe:layer.probe,point:texturePoint(layer,layer.probe),slot:slot.data.name,attachment:a.name});
       const g=this.gl;
-      if(!g){paintTriangles(this.ctx,im,xy,uv,indices,alpha);continue;}
+      if(!g){paintTriangles(this.ctx,im,xy,gpuUV,indices,alpha);continue;}
       if(!this.textures.has(im)){
         const tex=g.createTexture();this.textures.set(im,tex);g.bindTexture(g.TEXTURE_2D,tex);
         g.texParameteri(g.TEXTURE_2D,g.TEXTURE_WRAP_S,g.CLAMP_TO_EDGE);

@@ -25,7 +25,7 @@ export const SKIN_KEYS = ['schema', 'id', 'title', 'palette', 'symbols', 'modeNa
 // array order, geometry in canvas fractions.
 export const RIG_KEYS = ['heroine', 'heroineBonus'];
 export const RIG_LAYER_IDS = ['wingL', 'wingR', 'hair', 'legs', 'body', 'armNear', 'arm'];
-export const SPINE_LAYER_IDS=['wingL','wingR','legs','body','head','hair','upper','arm','hand'];
+export const SPINE_LAYER_IDS=['wingL','wingR','hair','backLeg','legs','skirt','backUpper','body','head','frontHair','backArm','backHand','eye','backEye','mouth','upper','arm','hand'];
 export const RIG_LIMIT_KEYS = ['wingL', 'wingR', 'arm', 'hair', 'lift', 'breath', 'legs'];
 // Optional painted expression faces per rig (T054, scripts/art/expressions.py): overlays of the
 // body layer on the same canvas, shown above the body and below the hair (heroine-anim.js).
@@ -130,6 +130,7 @@ function validateRig(rig, errors) {
       req(okF && Object.keys(F).length > 0 && Object.keys(F).every((x) => RIG_FACE_IDS.includes(x)), `${at}.faces: object with keys from ${RIG_FACE_IDS.join(',')}`);
       if (okF) for (const [id, fc] of Object.entries(F)) overlay(fc, 'faces.' + id);
     }
+    if(native)overlay(r.blinkBack,'blinkBack');
     if (r.blink !== undefined) overlay(r.blink, 'blink');
     if (r.mouths !== undefined) {
       const Mo = r.mouths;
@@ -166,7 +167,7 @@ export function skinArtRefs(s) {
   const rig = a.heroineRig && typeof a.heroineRig === 'object' ? a.heroineRig : {};
   const obj = (o) => o && typeof o === 'object' && !Array.isArray(o);
   const faces = (r) => [...(r && obj(r.faces) ? Object.values(r.faces).map((f) => f && f.src) : []),
-    ...(r && obj(r.blink) ? [r.blink.src] : []), ...(r && obj(r.mouths) ? Object.values(r.mouths).map((m) => m && m.src) : []),
+    ...(r && obj(r.blinkBack) ? [r.blinkBack.src] : []), ...(r && obj(r.blink) ? [r.blink.src] : []), ...(r && obj(r.mouths) ? Object.values(r.mouths).map((m) => m && m.src) : []),
     ...(r && obj(r.keyPoses) ? Object.values(r.keyPoses).map((k) => k && k.src) : [])];
   return [...CANON.map((k) => (a.symbols || {})[k]), ...RASTER_KEYS.map((k) => a[k]),
     ...OPTIONAL_RASTER_KEYS.map((k) => a[k]),
