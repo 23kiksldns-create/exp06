@@ -8,12 +8,12 @@ function compatible(view,clip){
   if(!cache[clip]){
     const sk=new S.Skeleton(s.data),st=new S.AnimationState(new S.AnimationStateData(s.data));
     st.setAnimation(0,clip,clip==='idle');st.apply(sk);
-    cache[clip]=sk.bones.filter(b=>/^character_bird_[fb]_wing/.test(b.data.name))
+    cache[clip]=sk.bones.filter(b=>b.active)
       .map(b=>[b.data.index,Math.sign(b.pose.scaleX),Math.sign(b.pose.scaleY)]);
   }
   return cache[clip].every(([i,x,y])=>{
     const p=s.bones[i].pose;
-    return Math.sign(p.scaleX)===x&&Math.sign(p.scaleY)===y;
+    return p.scaleX*x>=0&&p.scaleY*y>=0;
   });
 }
 function request(view,controls,source){

@@ -8,8 +8,8 @@ export const MAX_PHYSICAL_HEIGHT=706;
 // wings belong to the shoulder garment. The head ornaments and bird are separate.
 const placements={
  wingL:['body',-104,1130,.38],wingR:['body',32,1130,.38],
- body:['body',-38,1114,.42],legs:['f_leg',120,458,.23],
- head:['head',-136,1660,.75],hair:['b_hair_3',-76,1400,.65],
+ body:['body',-45,1120,.28],legs:['f_leg',120,458,.23],
+ head:['head',-165,1755,.55],hair:['b_hair_3',-56,1510,.45],
  upper:['f_forearm',139,1222,1.14],arm:['f_arm',302,650,.67],
  hand:['f_hand',282,356,.65],blink:['f_eyelid_closed',-109,1642,.32]
 };
@@ -57,32 +57,28 @@ export function bind(s,rig){
     const [x,y,w,h]=box,[W,H]=source;
     const sign=rig.skeleton.facing===1?-1:1;
     const u=x+w/2,v=y+h/2;
-    // Express the offset of each painted point in its own slot space.
-    // The animation's world-space displacement remains exactly one-to-one,
-    // including the original deform track. Never magnify a deformation by
-    // the ratio of artwork size to atlas size.
-    const m=slot.bone.appliedPose,det=m.a*m.d-m.b*m.c,offset=new Float32Array(n);
-    if(!det)throw Error('singular slot '+name);
+    // Register the painting once. The entire native mesh has a single
+    // conversion of units and a single translation around its registration
+    // point. No per-vertex adjustments are applied to animated geometry.
     for(let i=0;i<n;i+=2){
-      const dx=xy[i]-cx,dy=xy[i+1]-cy;
-      uv[i]=u+sign*dx/(units*W);uv[i+1]=v-dy/(units*H);
-      const px=sign*(uv[i]-.5)*W*2920/H-xy[i],py=(.5-uv[i+1])*2920+460-xy[i+1];
-      offset[i]=(px*m.d-py*m.b)/det;
-      offset[i+1]=(py*m.a-px*m.c)/det;
+      uv[i]=u+sign*(xy[i]-cx)/(units*W);
+      uv[i+1]=v-(xy[i+1]-cy)/(units*H);
     }
     const indices=textured(uv,region?quad:a.triangles,box);
-    return Object.assign(layer,{indices,sign,offset,probe:probe||[u,v]});
+    return Object.assign(layer,{indices,sign,k:2920/H/units,probe:probe||[u,v],center:[u,v],
+      ox:(u-.5)*W*2920/H-sign*cx,oy:(.5-v)*2920+460-cy});
   });
 }
 export function projectLayer(s,l){
-  const {a,slot,xy,offset,sign}=l,p=slot.appliedPose;
+  const {a,slot,xy,k,sign,ox,oy}=l,p=slot.appliedPose;
   if(!slot.bone.active||!p.color.a||!p.getAttachment())return 0;
   if(p.getAttachment()!==a)throw Error('Unregistered attachment switch '+slot.data.name);
   world(s,l);
-  const m=slot.bone.appliedPose;
+  const [x,y]=texturePoint(l,l.center);
+  const tx=ox+sign*x*(1-k),ty=oy+y*(1-k);
   for(let i=0;i<xy.length;i+=2){
-    xy[i]=sign*(xy[i]+m.a*offset[i]+m.b*offset[i+1]);
-    xy[i+1]+=m.c*offset[i]+m.d*offset[i+1];
+    xy[i]=tx+sign*k*xy[i];
+    xy[i+1]=ty+k*xy[i+1];
   }
   return p.color.a*a.color.a;
 }
