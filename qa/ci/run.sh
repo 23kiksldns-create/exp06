@@ -51,6 +51,11 @@ print('errors',x['errors'][:3])
 PYLOG
     fi
     ;;
+  spine_clean)
+    build_dist
+    python3 qa/ci/candidate.py "$OUT_DIR"
+    run_step clean_spine node qa/ci/clean-spine.mjs "$OUT_DIR"
+    ;;
   spine_platform)
     build_dist
     python3 qa/ci/candidate.py "$OUT_DIR"
@@ -144,52 +149,62 @@ PYLOG
 
   campaign_cr_1a)
     build_dist
-    run_step "cr_modes_1_2" node qa/browser-campaign-v3.mjs --engine chromium --modes BASE,SERAPH_BOOST --rounds 200 --concurrency 2 --out "$OUT_DIR/chunk-cr-1a.json"
+    python3 qa/ci/candidate.py "$OUT_DIR"
+    run_step "cr_modes_1_2" node qa/browser-campaign-v3.mjs --dist build/spine-restored --engine chromium --modes BASE,SERAPH_BOOST --rounds 200 --concurrency 2 --out "$OUT_DIR/chunk-cr-1a.json"
     ;;
 
   campaign_cr_1b)
     build_dist
-    run_step "cr_modes_3_4" node qa/browser-campaign-v3.mjs --engine chromium --modes ARCHANGEL_SURGE,HALO_AWAKENING --rounds 200 --concurrency 2 --out "$OUT_DIR/chunk-cr-1b.json"
+    python3 qa/ci/candidate.py "$OUT_DIR"
+    run_step "cr_modes_3_4" node qa/browser-campaign-v3.mjs --dist build/spine-restored --engine chromium --modes ARCHANGEL_SURGE,HALO_AWAKENING --rounds 200 --concurrency 2 --out "$OUT_DIR/chunk-cr-1b.json"
     ;;
 
   campaign_cr_2a)
     build_dist
-    run_step "cr_modes_5_6" node qa/browser-campaign-v3.mjs --engine chromium --modes LOCKET_BREACH,DIVINE_RADIANCE --rounds 200 --concurrency 2 --out "$OUT_DIR/chunk-cr-2a.json"
+    python3 qa/ci/candidate.py "$OUT_DIR"
+    run_step "cr_modes_5_6" node qa/browser-campaign-v3.mjs --dist build/spine-restored --engine chromium --modes LOCKET_BREACH,DIVINE_RADIANCE --rounds 200 --concurrency 2 --out "$OUT_DIR/chunk-cr-2a.json"
     ;;
 
   campaign_cr_2b)
     build_dist
-    run_step "cr_modes_7_8" node qa/browser-campaign-v3.mjs --engine chromium --modes VELVET_BOX,MISCHIEF_DOMINION --rounds 200 --concurrency 2 --out "$OUT_DIR/chunk-cr-2b.json"
+    python3 qa/ci/candidate.py "$OUT_DIR"
+    run_step "cr_modes_7_8" node qa/browser-campaign-v3.mjs --dist build/spine-restored --engine chromium --modes VELVET_BOX,MISCHIEF_DOMINION --rounds 200 --concurrency 2 --out "$OUT_DIR/chunk-cr-2b.json"
     ;;
 
   campaign_wk_1a)
     build_dist
-    run_step "wk_modes_1_2" node qa/browser-campaign-v3.mjs --engine webkit --modes BASE,SERAPH_BOOST --rounds 100 --concurrency 2 --out "$OUT_DIR/chunk-wk-1a.json"
+    python3 qa/ci/candidate.py "$OUT_DIR"
+    run_step "wk_modes_1_2" node qa/browser-campaign-v3.mjs --dist build/spine-restored --engine webkit --modes BASE,SERAPH_BOOST --rounds 100 --concurrency 2 --out "$OUT_DIR/chunk-wk-1a.json"
     ;;
 
   campaign_wk_1b)
     build_dist
-    run_step "wk_modes_3_4" node qa/browser-campaign-v3.mjs --engine webkit --modes ARCHANGEL_SURGE,HALO_AWAKENING --rounds 100 --concurrency 2 --out "$OUT_DIR/chunk-wk-1b.json"
+    python3 qa/ci/candidate.py "$OUT_DIR"
+    run_step "wk_modes_3_4" node qa/browser-campaign-v3.mjs --dist build/spine-restored --engine webkit --modes ARCHANGEL_SURGE,HALO_AWAKENING --rounds 100 --concurrency 2 --out "$OUT_DIR/chunk-wk-1b.json"
     ;;
 
   campaign_wk_2a)
     build_dist
-    run_step "wk_modes_5_6" node qa/browser-campaign-v3.mjs --engine webkit --modes LOCKET_BREACH,DIVINE_RADIANCE --rounds 100 --concurrency 2 --out "$OUT_DIR/chunk-wk-2a.json"
+    python3 qa/ci/candidate.py "$OUT_DIR"
+    run_step "wk_modes_5_6" node qa/browser-campaign-v3.mjs --dist build/spine-restored --engine webkit --modes LOCKET_BREACH,DIVINE_RADIANCE --rounds 100 --concurrency 2 --out "$OUT_DIR/chunk-wk-2a.json"
     ;;
 
   campaign_wk_2b)
     build_dist
-    run_step "wk_modes_7_8" node qa/browser-campaign-v3.mjs --engine webkit --modes VELVET_BOX,MISCHIEF_DOMINION --rounds 100 --concurrency 2 --out "$OUT_DIR/chunk-wk-2b.json"
+    python3 qa/ci/candidate.py "$OUT_DIR"
+    run_step "wk_modes_7_8" node qa/browser-campaign-v3.mjs --dist build/spine-restored --engine webkit --modes VELVET_BOX,MISCHIEF_DOMINION --rounds 100 --concurrency 2 --out "$OUT_DIR/chunk-wk-2b.json"
     ;;
 
   monkey_cr)
     build_dist
-    run_step "monkey_chromium_30m" node qa/monkey-v3.mjs --engine chromium --minutes 30 --seed 20261216 --out "$OUT_DIR/monkey-cr.json"
+    python3 qa/ci/candidate.py "$OUT_DIR"
+    run_step "monkey_chromium_30m" node qa/monkey-v3.mjs --dist build/spine-restored --engine chromium --minutes 30 --seed 20261216 --out "$OUT_DIR/monkey-cr.json"
     ;;
 
   monkey_wk)
     build_dist
-    run_step "monkey_webkit_30m" node qa/monkey-v3.mjs --engine webkit --minutes 30 --seed 20261217 --out "$OUT_DIR/monkey-wk.json"
+    python3 qa/ci/candidate.py "$OUT_DIR"
+    run_step "monkey_webkit_30m" node qa/monkey-v3.mjs --dist build/spine-restored --engine webkit --minutes 30 --seed 20261217 --out "$OUT_DIR/monkey-wk.json"
     ;;
 
   clean_passes)

@@ -1,4 +1,4 @@
-import {reactToWin,flushReaction} from './character-track.js';
+import {reactToWin,reactToIdle,flushReaction} from './character-track.js';
 import {attachChoreography} from '../spine/controller/choreography.mjs';
 import {bind,Stage,MAX_PHYSICAL_HEIGHT} from './spine-mesh.js';
 const S=globalThis.spine;
@@ -137,7 +137,7 @@ export class SpineScene {
       if(pose==='bigWin'||pose==='megaWin')this.controls.playShake();
     }else if(pose==='loss'||pose==='idle')this.idle();
   }
-  idle(){const c=this.views.character;c.pendingWin=null;if(c.state.tracks[0]?.animation.name!=='idle')c.play('idle',true);}
+  idle(){reactToIdle(this.views.character);}
   pulseIdle(){this.setPose('idle');}
   pulseAnticipate(){this.setPose('anticipate');}
   cancelPose(){

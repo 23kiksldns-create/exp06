@@ -24,7 +24,8 @@ export const SKIN_KEYS = ['schema', 'id', 'title', 'palette', 'symbols', 'modeNa
 // layers separated by scripts/art/rig.py (legs/torso split: scripts/art/rig-extras.mjs), z-order =
 // array order, geometry in canvas fractions.
 export const RIG_KEYS = ['heroine', 'heroineBonus'];
-export const RIG_LAYER_IDS = ['wingL', 'wingR', 'hair', 'legs', 'body', 'armNear', 'arm', 'upper', 'head', 'hand'];
+export const RIG_LAYER_IDS = ['wingL', 'wingR', 'hair', 'legs', 'body', 'armNear', 'arm'];
+export const SPINE_LAYER_IDS=['wingL','wingR','legs','body','head','hair','upper','arm','hand'];
 export const RIG_LIMIT_KEYS = ['wingL', 'wingR', 'arm', 'hair', 'lift', 'breath', 'legs'];
 // Optional painted expression faces per rig (T054, scripts/art/expressions.py): overlays of the
 // body layer on the same canvas, shown above the body and below the hair (heroine-anim.js).
@@ -105,10 +106,13 @@ function validateRig(rig, errors) {
     req(lim && typeof lim === 'object' && Object.keys(lim).every((x) => RIG_LIMIT_KEYS.includes(x)) &&
       Object.values(lim).every((v) => Array.isArray(v) && v.length === 2 && num(v[0], -20, 0) && num(v[1], 0, 20)), `${at}.limits {${RIG_LIMIT_KEYS.join(',')}}: [lo<=0, hi>=0] within 20`);
     const L = r.layers;
-    req(Array.isArray(L) && L.length >= 2 && L.length <= RIG_LAYER_IDS.length, `${at}.layers: 2..${RIG_LAYER_IDS.length} layers`);
+    const native=Array.isArray(L)&&L.some(l=>l?.master);
+    const allowed=native?SPINE_LAYER_IDS:RIG_LAYER_IDS;
+    if(native)req(L.length===allowed.length&&L.every((l,i)=>l?.id===allowed[i]&&/^[a-f0-9]{64}$/.test(l.master)),at+'.layers: H09 slot order and provenance');
+    req(Array.isArray(L) && L.length >= 2 && L.length <= allowed.length, `${at}.layers: 2..${allowed.length} layers`);
     if (!Array.isArray(L)) continue;
     const ids = L.map((l) => l && l.id);
-    req(ids.every((id) => RIG_LAYER_IDS.includes(id)) && new Set(ids).size === ids.length && ids.includes('body'), `${at}.layers: unique ids from ${RIG_LAYER_IDS.join(',')} incl. body`);
+    req(ids.every((id) => allowed.includes(id)) && new Set(ids).size === ids.length && ids.includes('body'), `${at}.layers: unique ids from ${allowed.join(',')} incl. body`);
     L.forEach((l, i) => {
       const b = (l && l.box) || [], p = (l && l.pivot) || [];
       req(RASTER.test((l && l.src) || ''), `${at}.layers[${i}].src must be a painted raster file under assets/ (.webp/.png)`);

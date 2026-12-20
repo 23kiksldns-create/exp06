@@ -47,7 +47,11 @@ export async function cutH09(page,dir){
     for(let y=0;y<h;y++)for(let x=0;x<w;x++){
      const i=4*(y*w+x)+3;if(!src.data[i])continue;
      const far=!!sleeve[i],curl=!!(lock[i]&&strand[i]&&!far);
-     const l=!!(left[i]&&wl[i]&&!far&&!curl),r=!!(right[i]&&wr[i]&&!far&&!curl);
+     // The H09 wing masks have a few uncovered tips. Include these
+     // contours in the wing cut, never on a separate dress/leg attachment.
+     const edgeL=x<(cut.elbow[0]>400?163:153)&&y<709;
+     const edgeR=x>(cut.elbow[0]>400?620:647)&&y<693;
+     const l=!!((edgeL||left[i]&&wl[i])&&!far&&!curl),r=!!((edgeR||right[i]&&wr[i])&&!far&&!curl);
      const elbow=distance(cut.elbow,x,y),wrist=distance(cut.cuff,x,y);
      let keep=false;
      if(id==='wingL')keep=l;
@@ -58,8 +62,8 @@ export async function cutH09(page,dir){
      else if(id==='hand')keep=far&&wrist>=-11;
      else if(!l&&!r&&!curl&&!far){
       if(id==='head')keep=!!face[i];
-      if(id==='body')keep=(!face[i]||y>167)&&y<583;
-      if(id==='legs')keep=y>=526;
+      if(id==='body')keep=(!face[i]||y>167)&&y<465;
+      if(id==='legs')keep=y>=377;
      }
      if(!keep)continue;
      dst.data.set(src.data.subarray(i-3,i+1),i-3);count++;

@@ -1,6 +1,12 @@
 {
   "schema": "exp06.ci-plans.v1",
   "plans": {
+    "spine_sync":{"tasks":["sync_desktop","sync_mobile"]},
+    "spine_geometry":{"tasks":["spine_motion","smoke","spine_webkit","spine_package","spine_platform"]},
+    "spine_full": {
+      "description":"Spine candidate, both engines, all eight modes, monkey, package, platform, two consecutive passes",
+      "tasks":["spine_clean","monkey_cr","monkey_wk","series30","series60","spine_money","spine_package","spine_platform","campaign_cr_1a","campaign_cr_1b","campaign_cr_2a","campaign_cr_2b","campaign_wk_1a","campaign_wk_1b","campaign_wk_2a","campaign_wk_2b"]
+    },
     "spine_bind": {"tasks":["spine_probe","spine_motion","series30","spine_money"]},
     "spine_candidate": {"tasks":["smoke","spine_motion","spine_webkit","spine_film","series30","series60","spine_money","spine_package"]},
     "spine_support":{"tasks":["spine_money","spine_package","spine_platform"]},

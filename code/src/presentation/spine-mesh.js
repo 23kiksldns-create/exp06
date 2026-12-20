@@ -8,10 +8,10 @@ export const MAX_PHYSICAL_HEIGHT=706;
 // wings belong to the shoulder garment. The head ornaments and bird are separate.
 const placements={
  wingL:['body',-104,1130,.38],wingR:['body',32,1130,.38],
- body:['body',-38,1105,.46],legs:['f_leg',-352,-237,.265],
- head:['head',-134,1660,1.48],hair:['b_hair_3',48,1290,1.35],
- upper:['f_forearm',139,1222,1.14],arm:['f_arm',302,650,.78],
- hand:['f_hand',282,356,.65],blink:['f_eyelid_closed',-109,1642,.44]
+ body:['body',-38,1114,.42],legs:['f_leg',120,458,.23],
+ head:['head',-136,1660,.75],hair:['b_hair_3',-76,1400,.65],
+ upper:['f_forearm',139,1222,1.14],arm:['f_arm',302,650,.67],
+ hand:['f_hand',282,356,.65],blink:['f_eyelid_closed',-109,1642,.32]
 };
 const quad=new Uint16Array([0,1,2,2,3,0]);
 function world(s,l){
@@ -57,29 +57,32 @@ export function bind(s,rig){
     const [x,y,w,h]=box,[W,H]=source;
     const sign=rig.skeleton.facing===1?-1:1;
     const u=x+w/2,v=y+h/2;
-    let closest=Infinity,pin=0;
+    // Express the offset of each painted point in its own slot space.
+    // The animation's world-space displacement remains exactly one-to-one,
+    // including the original deform track. Never magnify a deformation by
+    // the ratio of artwork size to atlas size.
+    const m=slot.bone.appliedPose,det=m.a*m.d-m.b*m.c,offset=new Float32Array(n);
+    if(!det)throw Error('singular slot '+name);
     for(let i=0;i<n;i+=2){
       const dx=xy[i]-cx,dy=xy[i+1]-cy;
       uv[i]=u+sign*dx/(units*W);uv[i+1]=v-dy/(units*H);
-      if(dx*dx+dy*dy<closest){closest=dx*dx+dy*dy;pin=i;}
+      const px=sign*(uv[i]-.5)*W*2920/H-xy[i],py=(.5-uv[i+1])*2920+460-xy[i+1];
+      offset[i]=(px*m.d-py*m.b)/det;
+      offset[i+1]=(py*m.a-px*m.c)/det;
     }
     const indices=textured(uv,region?quad:a.triangles,box);
-    const k=2920/H/units;
-    // Register the artwork around a source vertex, not the global origin.
-    // Translation of that vertex stays in the source skeleton's units.
-    return Object.assign(layer,{indices,sign,k,pin,probe:probe||[u,v],
-      ox:(uv[pin]-.5)*W*2920/H-sign*xy[pin],oy:(.5-uv[pin+1])*2920+460-xy[pin+1]});
+    return Object.assign(layer,{indices,sign,offset,probe:probe||[u,v]});
   });
 }
 export function projectLayer(s,l){
-  const {a,slot,xy,pin,k,sign,ox,oy}=l,p=slot.appliedPose;
+  const {a,slot,xy,offset,sign}=l,p=slot.appliedPose;
   if(!slot.bone.active||!p.color.a||!p.getAttachment())return 0;
   if(p.getAttachment()!==a)throw Error('Unregistered attachment switch '+slot.data.name);
   world(s,l);
-  const x=xy[pin],y=xy[pin+1];
+  const m=slot.bone.appliedPose;
   for(let i=0;i<xy.length;i+=2){
-    xy[i]=ox+sign*(x+(xy[i]-x)*k);
-    xy[i+1]=oy+y+(xy[i+1]-y)*k;
+    xy[i]=sign*(xy[i]+m.a*offset[i]+m.b*offset[i+1]);
+    xy[i+1]+=m.c*offset[i]+m.d*offset[i+1];
   }
   return p.color.a*a.color.a;
 }
@@ -124,7 +127,7 @@ void main(){color=alpha*texture(tex,uv);}`);
   }
   draw(s,layers,images,x,y,h,report){
     for(const layer of layers){
-      const {xy,data,id,src,source,uv,indices,pin,slot,a}=layer;
+      const {xy,data,id,src,source,uv,indices,slot,a}=layer;
       const im=images.get(src),alpha=projectLayer(s,layer);
       if(!im||!alpha)continue;
       for(let j=0;j<xy.length;j+=2){
