@@ -159,12 +159,12 @@ export async function cutH09(page,dir){
      if(dst.data[(y*w+x)*4+3]>192&&d<best){best=d;probe=[(x+.5)/w,(y+.5)/h];}
     }
     if(!probe)throw Error('Missing solid pixel '+id);
-    const left=Math.max(0,L-16),top=Math.max(0,T-16);
+    const cropX=Math.max(0,L-16),cropY=Math.max(0,T-16);
     const bitmap=document.createElement('canvas');
-    bitmap.width=Math.min(w,R+16)-left;bitmap.height=Math.min(h,B+16)-top;
-    bitmap.getContext('2d').putImageData(dst,-left,-top);
+    bitmap.width=Math.min(w,R+16)-cropX;bitmap.height=Math.min(h,B+16)-cropY;
+    bitmap.getContext('2d').putImageData(dst,-cropX,-cropY);
     result[id]={probe,box:[L/w,T/h,(R-L)/w,(B-T)/h],count,
-      trim:[left,top,bitmap.width,bitmap.height],png:bitmap.toDataURL().split(',')[1]};
+      trim:[cropX,cropY,bitmap.width,bitmap.height],png:bitmap.toDataURL().split(',')[1]};
    }
    return result;
   },{idle:read(art.idle),cut:cuts[form],hair:read(originals.hair),wings:[read(originals.wingL),read(originals.wingR)]});
