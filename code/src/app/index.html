@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src *; media-src 'self' data:">
+<meta name="theme-color" content="#1d0f33">
+<title>Game</title>
+<link rel="icon" href="data:,">
+<link rel="preload" href="./game-config.json" as="fetch" crossorigin>
+<link rel="preload" href="./assets/art/bg_base_landscape.webp" as="image" fetchpriority="high">
+<link rel="preload" href="./assets/fonts/hm-ui-golos-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+<div id="app" class="booting">
+  <div id="stage" role="application">
+    <img id="bgScene" alt="" aria-hidden="true" decoding="sync">
+    <img id="bgBonus" alt="" aria-hidden="true" decoding="sync">
+    <img id="bgParMidBase" class="bg-par par-mid par-base" alt="" aria-hidden="true" decoding="sync">
+    <img id="bgParMidBonus" class="bg-par par-mid par-bonus" alt="" aria-hidden="true" decoding="sync">
+    <img id="bgParForeBase" class="bg-par par-fore par-base" alt="" aria-hidden="true" decoding="sync">
+    <img id="bgParForeBonus" class="bg-par par-fore par-bonus" alt="" aria-hidden="true" decoding="sync">
+    <div id="bgAtmo" aria-hidden="true"><i class="beam b1"></i><i class="beam b2"></i><i class="cloud-glow"></i><i class="stars"></i></div>
+    <canvas id="bgFx" aria-hidden="true"></canvas>
+    <div id="veil" aria-hidden="true"></div>
+    <div id="heroWrap" aria-hidden="true"></div>
+    <div id="boardBack" aria-hidden="true"></div>
+    <div id="boardStage"><div id="board" role="group" data-al="board"></div></div>
+    <img id="frameArt" alt="" aria-hidden="true" decoding="sync">
+    <div id="frameSheen" aria-hidden="true"></div>
+    <div id="vaults" role="group" data-al="chests"></div>
+    <div id="fsBar" role="status" hidden><span id="fsTitle"></span><span id="fsCount"></span><span id="fsWin"></span></div>
+    <div id="banner" aria-live="polite"></div>
+    <div id="floatWin" aria-hidden="true"></div>
+    <div id="wipe" aria-hidden="true"><i class="wb"></i><i class="p p1"></i><i class="p p2"></i><i class="wl"></i><i class="wr"></i><i class="p p3"></i><i class="p p4"></i><i class="p p5"></i></div>
+    <div id="hudBar" aria-hidden="true"></div>
+    <div id="jurMeta" role="status" aria-live="off" hidden></div>
+    <header id="topbar">
+      <div id="title"></div>
+      <div id="replayTag" hidden></div>
+    </header>
+    <div id="ctrlL">
+      <button id="btnModes" class="feat"><i class="chestIco" aria-hidden="true"></i><span class="ftxt"><span class="fl" data-i="modes"></span><small id="modeNow"></small></span></button>
+      <button id="btnMenu" class="ico" data-al="menu"><i class="burger" aria-hidden="true"></i></button>
+      <button id="btnSound" class="ico" data-al="sound"><i class="spk" aria-hidden="true"></i></button>
+    </div>
+    <div id="info">
+      <div class="stat" id="stBalance"><label data-i="balance"></label><b id="balance">—</b></div>
+      <div class="stat" id="stWin"><label data-i="win"></label><b id="win" aria-live="polite">—</b></div>
+      <button id="betDown" class="ico pm" data-al="decrease"><i class="pmIco" aria-hidden="true"></i></button>
+      <div class="stat" id="stBet"><label data-i="bet"></label><b id="bet">—</b></div>
+      <button id="betUp" class="ico pm plus" data-al="increase"><i class="pmIco" aria-hidden="true"></i></button>
+    </div>
+    <div id="ctrl">
+      <button id="btnAuto" class="ico ctl" data-al="autoplay" aria-pressed="false"><i class="ic icAuto" aria-hidden="true"></i></button>
+      <button id="btnTurbo" class="ico ctl" data-al="turbo" aria-pressed="false"><i class="ic icTurbo" aria-hidden="true"></i></button>
+      <div id="armTag" hidden><span id="spinCost"></span></div>
+      <button id="btnSpin" aria-label="Spin"><i class="spinIco" aria-hidden="true"></i><span id="spinLabel"></span></button>
+    </div>
+  </div>
+  <canvas id="fx" aria-hidden="true"></canvas>
+  <div id="modal" role="dialog" aria-modal="true" hidden><div class="mbox"><div id="mbody"></div></div></div>
+  <div id="overlay" hidden></div>
+  <div id="toast" role="alert" hidden></div>
+  <div id="splash" aria-hidden="true">
+    <canvas id="splashCanvas" class="sp-canvas" aria-hidden="true"></canvas>
+    <div class="sp-scrim" aria-hidden="true"></div>
+    <div id="splashTitle" class="sp-title"></div>
+    <div class="sp-actions">
+      <button id="splashPlay" class="sp-play" type="button" hidden>PLAY</button>
+      <button id="splashAudio" class="ico sp-audio" type="button" aria-label="Sound"><i class="spk off" aria-hidden="true"></i></button>
+    </div>
+  </div>
+</div>
+<div id="safeProbe" aria-hidden="true"></div>
+<script src="./lib/spine/core.js"></script>
+<script type="module" src="./main.js"></script>
+</body>
+</html>

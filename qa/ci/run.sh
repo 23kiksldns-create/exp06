@@ -35,9 +35,12 @@ case "$TASK" in
     run_step spine_contract node qa/ci/spine-proof.mjs "$OUT_DIR"
     ;;
   smoke)
-    run_step "unit_tests" bash -c "cd '$ROOT/code' && npm test"
     build_dist
-    run_step "smoke_chromium_20" node qa/ci/smoke.mjs --engine chromium --rounds 20 --out "$OUT_DIR/smoke-chromium.json"
+    python3 qa/ci/candidate.py "$OUT_DIR"
+    run_step "spine_contract" node qa/ci/spine-proof.mjs "$OUT_DIR"
+    run_step "smoke_chromium_20" node qa/ci/smoke.mjs --dist build/spine-restored --engine chromium --rounds 20 --out "$OUT_DIR/smoke-chromium.json"
+    run_step "unit_tests" bash -c "cd '$ROOT/code' && npm test"
+
     ;;
 
   media_build)
