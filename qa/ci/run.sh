@@ -32,10 +32,11 @@ run_step() {
 }
 
 case "$TASK" in
-  spine_motion|spine_webkit|spine_film)
+  spine_motion|spine_webkit|spine_film|series30|series60)
     build_dist
     python3 qa/ci/candidate.py "$OUT_DIR"
     opt=()
+    if [[ "$TASK" = series* ]]; then opt=(--fps "${TASK#series}"); fi
     if [ "$TASK" = spine_webkit ]; then opt=(--engine webkit); fi
     if [ "$TASK" = spine_film ]; then opt=(--film true); fi
     run_step live node qa/ci/spine-live.mjs --dist build/spine-restored --out "$OUT_DIR/live.json" "${opt[@]}"
@@ -48,6 +49,18 @@ for r in x['results']:
 print('errors',x['errors'][:3])
 PYLOG
     fi
+    ;;
+  spine_money)
+    build_dist
+    python3 qa/ci/candidate.py "$OUT_DIR"
+    run_step rgs_10000 node code/scripts/qa-v2-rgs-10k.mjs artifacts/math/fast-mobile-premium 1250 "$OUT_DIR/10k.json"
+    run_step hostile node qa/hostile-network.mjs --dist build/spine-restored --out "$OUT_DIR/hostile.json"
+    ;;
+  spine_package)
+    build_dist
+    python3 qa/ci/candidate.py "$OUT_DIR"
+    run_step video node qa/no-video-audit.mjs --zip "$OUT_DIR/frontend.zip" --out "$OUT_DIR/no-video.json"
+    run_step occlusion node qa/occlusion.mjs --dist build/spine-restored --out "$OUT_DIR/occlusion.json"
     ;;
   spine_probe)
     run_step spine_contract node qa/ci/spine-proof.mjs "$OUT_DIR"

@@ -74,24 +74,53 @@ async function main() {
           const a=window.metrics[key]??={min:Infinity,count:0};
           a.count++;if(n<a.min){a.min=n;a.at=performance.now();a.triangle=t;}
         };
-        window.__spineMeasure=(src,xy,d)=>{
+        const poses={},bones=['character_f_hand','character_body21','character_bird','character_f_leg5'];
+        let current;
+        window.__spinePose=({skeleton,state},form,scene)=>{
+          const joints=bones.map(name=>{
+            const {worldX,worldY}=skeleton.findBone(name).appliedPose;
+            if(!Number.isFinite(worldX+worldY))throw Error('joint '+name);
+            return [name,worldX,worldY];
+          });
+          const track=e=>e&&({index:e.trackIndex,clip:e.animation.name,time:e.getAnimationTime(),trackTime:e.trackTime,
+            mixTime:e.mixTime,mixDuration:e.mixDuration,alpha:e.alpha,timeScale:e.timeScale,from:track(e.mixingFrom)});
+          current=poses[scene==='main'?'main':form]={skeleton:scene+'/character/'+form,form,at:performance.now(),
+            joints,mix:state.tracks.map(track),character:state.tracks.map(e=>e&&[e.animation.name,e.trackTime]),parts:{}};
+        };
+        window.__spineMeasure=(src,xy,d,meta)=>{
+          const mid=2*Math.floor(xy.length/4);
+          if(current)current.parts[meta.id]={alpha:meta.alpha,uv:[meta.uv[mid],meta.uv[mid+1]],xy:[xy[mid],xy[mid+1]]};
           record(src,d.density,d.triangle);
           window.pixels[src]=[xy[0],xy[1],xy[xy.length-2],xy[xy.length-1]];
         };
+        function capturePlay(){
+          const play=document.getElementById('splashPlay');
+          if(!play||play.hidden||play.disabled||window.playReady||!window.__exp06?.splash().ready)return;
+          const r=play.getBoundingClientRect();
+          if(!document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.closest('#splashPlay'))return;
+          window.playReady=performance.now();
+          if(immediate){window.playClick=performance.now();play.click();}
+        }
+        // A slow software frame can outlast the remaining auto-dismiss window.
+        // Observe availability at the actual DOM change as well as on RAF.
+        new MutationObserver(capturePlay).observe(document,{subtree:true,attributes:true,attributeFilter:['hidden']});
         function frame(time){
           requestAnimationFrame(frame);
           const app=document.querySelector('#app');if(!app)return;
-          const play=document.getElementById('splashPlay');
-          if(play&&!play.hidden&&!play.disabled&&!window.playReady){
-            const r=play.getBoundingClientRect();
-            if(window.__exp06?.splash().ready&&document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.closest('#splashPlay')){
-              window.playReady=performance.now();
-              if(immediate){window.playClick=performance.now();play.click();}
-            }
+          capturePlay();
+          const spin=document.getElementById('btnSpin');
+          if(!window.spinReady&&spin&&!spin.disabled&&!app.classList.contains('booting')&&window.__exp06?.state.life==='IDLE'){
+            const b=spin.getBoundingClientRect();
+            if(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)?.closest('#btnSpin'))window.spinReady=performance.now();
           }
           const hero=window.__exp06?.hero();
           const phase=[app.className,document.querySelector('#overlay>div')?.className,hero?.pose].join('|');
-          trace.push({time,phase,tracks:hero?.tracks,points:{...pixels}});
+          const actors=app.classList.contains('booting')?[poses.angel,poses.devil].filter(Boolean):[poses.main].filter(Boolean);
+          const active=actors[0];
+          const bounds=document.getElementById(app.classList.contains('booting')?'splashCanvas':'spineHero')?.getBoundingClientRect();
+          trace.push({time,phase,tracks:{...hero?.tracks,character:active?.character??[]},points:{...pixels},
+            joints:active?.joints??[],form:active?.form,skeleton:active?.skeleton,actors,
+            bounds:bounds&&[bounds.x,bounds.y,bounds.width,bounds.height]});
           for(const el of document.querySelectorAll('img,canvas,.symbol-attachment,.vimg,.bw-crest,.intro-plaque,#title,#splash,#splashTitle,#btnModes *,#modal *,#overlay *')){
             const style=getComputedStyle(el),b=el.getBoundingClientRect();
             if(!b.width||!b.height||style.visibility==='hidden'||style.opacity==='0')continue;
@@ -107,7 +136,7 @@ async function main() {
           }
         }
         requestAnimationFrame(frame);
-      }, {sizes:JSON.parse((await import('node:fs')).readFileSync('build/sizes.json')),immediate:ENGINE==='webkit'});
+      }, {sizes:JSON.parse((await import('node:fs')).readFileSync('build/sizes.json')),immediate:ENGINE==='webkit'||!!args.fps});
       const sid='motion-'+id+'-'+Date.now();
       const url=baseUrl+'/index.html?sessionID='+sid+'&rgs_url='+encodeURIComponent(baseUrl)+'&lang=en&currency=USD';
       const shot=async label=>page.screenshot({path:join(out,id+'-'+label+'.jpg'),quality:90,scale:'css'});
@@ -122,7 +151,7 @@ async function main() {
         console.log('BOOT',result.diagnostic);await shot('failed');throw e;
       }
       result.playReady=await page.evaluate(()=>window.playReady);
-      if(ENGINE!=='webkit'){
+      if(ENGINE!=='webkit'&&!args.fps){
       await shot('intro');
       await page.evaluate(()=>{
         const btn=document.getElementById('splashPlay');
@@ -134,13 +163,18 @@ async function main() {
         const btn=document.querySelector('#btnSpin'),r=btn.getBoundingClientRect();
         return !document.querySelector('#app.booting')&&!btn.disabled&&window.__exp06.state.life==='IDLE'&&document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.closest('#btnSpin');
       },null,{timeout:15000});
-      result.menuMs=await page.evaluate(()=>performance.now());
+      await page.waitForFunction(()=>window.spinReady,null,{timeout:10000});
+      result.menuMs=await page.evaluate(()=>window.spinReady);
       result.waitForInput=await page.evaluate(()=>window.playClick-window.playReady);
       result.readyMs=result.menuMs-result.waitForInput;
       result.requests=loaded.slice();
       result.bytes=result.requests.reduce((sum,[,n])=>sum+n,0);
       result.transferSize=await page.evaluate(()=>performance.getEntriesByType('resource').reduce((n,r)=>n+r.transferSize,0));
       await page.waitForTimeout(500);await shot('base');
+      if(args.fps){
+        const {series}=await import('./series.mjs');
+        result.series=await series({page,baseUrl,sid,fps:Number(args.fps),out,id,shot});
+      }else{
       await page.click('#btnModes');
       await page.click('.mode[data-m="HALO_AWAKENING"]');
       await page.click('button[data-a="ok"]');
@@ -151,6 +185,7 @@ async function main() {
       await page.waitForFunction(()=>!document.querySelector('#app').classList.contains('wiping'),null,{timeout:45000});
       await shot('bonus');
       await page.waitForTimeout(Math.max(1800, args.film?21500-(Date.now()-start):0));
+      }
       Object.assign(result,await page.evaluate(()=>({metrics,unknown,pendingCanvas,events:window.__exp06.hero().events,trace})));
       writeFileSync(join(out,id+'-tracks.json'),JSON.stringify(result.trace));
       result.frames=result.trace.length;
@@ -158,7 +193,7 @@ async function main() {
       result.moving=['angel','devil'].map((f,i)=>result.forms[i].filter(x=>new Set(result.trace.map(s=>s.points[x]?.join(',')).filter(Boolean)).size>1));
       delete result.trace;
       result.min=Math.min(...Object.values(result.metrics).map(m=>m.min));
-      result.pass=result.moving.every(x=>['torso','arm','legs','hair','wing_l','wing_r'].every(id=>x.some(src=>src.endsWith('_rig_'+id+'.png'))))&&result.min>=1&&!Object.keys(result.unknown).length&&result.readyMs<=(ENGINE==='webkit'?4000:3000)&&result.bytes>0&&result.bytes<=15000000;
+      result.pass=(!args.fps||result.series?.pass===true)&&result.moving.every(x=>['torso','arm','legs','hair','wing_l','wing_r'].every(id=>x.some(src=>src.endsWith('_rig_'+id+'.png'))))&&result.min>=1&&!Object.keys(result.unknown).length&&result.readyMs<=(ENGINE==='webkit'?4000:3000)&&result.bytes>0&&result.bytes<=15000000;
       console.log('Minimums',JSON.stringify(Object.fromEntries(Object.entries(result.metrics).filter(([,v])=>v.min<1.01).map(([k,v])=>[k,v.min]))),'unknown',result.unknown,'bytes',result.bytes);
       console.log(id,result.readyMs,result.min,result.moving.map(x=>x.length));
       const video=page.video();await ctx.close();
@@ -167,6 +202,9 @@ async function main() {
         execSync('ffmpeg -v error -i '+src+' -t 20 -c:v libx264 -preset fast -crf 15 -pix_fmt yuv444p '+dest);
         result.filmSeconds=Number(execSync('ffprobe -v error -show_entries format=duration -of csv=p=0 '+dest));
         if(result.filmSeconds<20)result.pass=false;
+        const captured=JSON.parse((await import('node:fs')).readFileSync(join(out,id+'-tracks.json')));
+        result.worldSamples=['angel','devil'].map(form=>captured.filter(f=>f.skeleton==='main/character/'+form&&f.joints.length===4&&f.tracks.character[0]).length);
+        if(result.worldSamples.some(n=>n<2))result.pass=false;
       }
     }
     raw.pass=results.length===2&&results.every(r=>r.pass)&&raw.errors.length===0;

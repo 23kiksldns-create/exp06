@@ -178,6 +178,7 @@ export class SpineScene {
     this.stage.clear(Math.ceil(this.w),Math.ceil(this.h));
     const height=Math.min(this.h*.93,this.w*1.25,792/devicePixelRatio);
     const report=globalThis.__spineMeasure;
+    globalThis.__spinePose?.(c,this.form,'main');
     this.stage.draw(c.skeleton,c[this.form],images,this.w/2,this.h/2,height,report);
     b.step(dt);r.step(dt);
     this.paintScene(b,r);
@@ -314,6 +315,7 @@ export class SplashScene{
     const spread=mobile?.235:.225;
     this.stage.clear(w,h);
     for(const [v,key,side] of [[c,'angel',-1],[d,'devil',1]]){
+      globalThis.__spinePose?.(v,key,'splash');
       this.stage.draw(v.skeleton,v[key],images,w*(.5+side*spread),h*(mobile?.49:.47),size,globalThis.__spineMeasure);
     }
     const bar=extent(r,55);if(bar)$('splashTitle').style.translate='0 '+(-bar.y/40)+'%';

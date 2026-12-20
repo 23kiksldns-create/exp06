@@ -7,9 +7,11 @@ const clamp = x => Math.min(1,Math.max(0,x));
 const split = (a,b,t) => [[a,1-t],[b,t]];
 function weights(id,x,y,rig,pivot) {
   const B='body4',H='body21',P='body2';
-  const neck=clamp((.24-y)/.08),hip=clamp((y-.23)/.10);
+  // H09 has one continuous dress to y=.60. Spread the spine influence over
+  // the full cloth, including the side panels, and lock the hem to the pelvis.
+  const neck=clamp((.365-y)/.21),hip=clamp((y-.365)/.218);
   const base=[[B,1-hip-neck],[H,neck],[P,hip]];
-  if(id==='legs')return split(P,'f_leg2',clamp((y-.42)/.42)*.28);
+  if(id==='legs')return split(P,'f_leg2',clamp((y-.606)/.31)*.28);
   if(id==='wingL'||id==='wingR'){
     const left=id==='wingL',root=pivot;
     return split(B,left?'b_headwing_1':'b_headwing_5',.25*clamp(Math.abs(x-root[0])/.28));
@@ -120,6 +122,9 @@ function paintTriangles(c,im,xy,uv,idx,alpha){
     const x=xy[a],y=xy[a+1],bx=xy[b]-x,by=xy[b+1]-y,dx=xy[d]-x,dy=xy[d+1]-y;
     c.save();c.beginPath();c.moveTo(x,y);c.lineTo(x+bx,y+by);c.lineTo(x+dx,y+dy);c.closePath();c.clip();
     c.transform((bx*vy-dx*uy)/det,(by*vy-dy*uy)/det,(dx*ux-bx*vx)/det,(dy*ux-by*vx)/det,x,y);
-    c.drawImage(im,-uv[a]*im.width,-uv[a+1]*im.height);c.restore();
+    const sx=uv[a]*im.width,sy=uv[a+1]*im.height;
+    const left=Math.floor(sx+Math.min(0,ux,vx)),top=Math.floor(sy+Math.min(0,uy,vy));
+    const w=Math.ceil(sx+Math.max(0,ux,vx))-left,h=Math.ceil(sy+Math.max(0,uy,vy))-top;
+    c.drawImage(im,left,top,w,h,left-sx,top-sy,w,h);c.restore();
   }
 }
