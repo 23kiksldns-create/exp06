@@ -12,7 +12,7 @@ const placements={
  head:['head',-104,1725,.12],hair:['b_hair_3',-56,1510,.45],
  upper:['f_forearm',139,1222,1.14],arm:['f_arm',302,650,.67],
  hand:['f_hand',282,356,.65],
- backLeg:['b_leg',-555,45,.19],skirt:['dress',158,611,.28],
+ backLeg:['b_leg',-555,45,.19],skirt:['dress',158,611,.28],lining:['dress',158,611,.28],
  backUpper:['b_forearm',-209,1085,.71],backArm:['b_arm',-541,1100,.73],backHand:['b_hand',-494,1358,1.05],
  frontHair:['f_hair_3',306,1124,.26],
  eye:['f_pupil',-90,1608,.74],backEye:['b_pupil',-241,1555,.7],mouth:['mouth',-160,1478,.67],smile:['mouth',-155,1478,.55],
@@ -52,7 +52,7 @@ export function texturePoint({indices,uv,xy},[u,v]){
 }
 export function bind(s,rig){
   const head=rig.layers.find(l=>l.id==='head').box;
-  return [...rig.layers,{...rig.mouths.smile,id:'smile'},{...rig.blink,id:'blink'},{...rig.blinkBack,id:'blinkBack'}].map(({id,box,src,source,probe,crop})=>{
+  return [...rig.layers,{...rig.mouths.smile,id:'smile'},{...rig.blink,id:'blink'},{...rig.blinkBack,id:'blinkBack'}].map(({id,box,src,source,probe,crop,trim})=>{
     const [name,cx,cy,units]=placements[id];
     const slot=s.findSlot('character_'+name);
     const a=id==='smile'?s.getAttachment(slot.data.index,'character_mouth_smile'):slot.appliedPose.getAttachment();
@@ -75,10 +75,9 @@ export function bind(s,rig){
     if(crop)for(let i=0;i<uv.length;i+=2){
       uv[i]=(uv[i]-x)/w;uv[i+1]=(uv[i+1]-y)/h;
     }
-    if(!crop){
-      const left=Math.max(0,Math.floor(x*W)-16),top=Math.max(0,Math.floor(y*H)-16);
-      const width=Math.min(W,Math.ceil((x+w)*W)+16)-left,height=Math.min(H,Math.ceil((y+h)*H)+16)-top;
-      layer.trim=[left,top,width,height];
+    if(trim){
+      const [left,top,width,height]=trim;
+      layer.trim=trim;
       layer.trimUV=uv.map((n,i)=>i%2?(n*H-top)/height:(n*W-left)/width);
     }
     // Register the face details at constant offsets in their own slot
@@ -176,7 +175,7 @@ void main(){color=alpha*texture(tex,uv);}`);
         const tex=g.createTexture();this.textures.set(im,tex);g.bindTexture(g.TEXTURE_2D,tex);
         g.texParameteri(g.TEXTURE_2D,g.TEXTURE_WRAP_S,g.CLAMP_TO_EDGE);
         g.texParameteri(g.TEXTURE_2D,g.TEXTURE_WRAP_T,g.CLAMP_TO_EDGE);
-        g.texImage2D(g.TEXTURE_2D,0,g.RGBA,g.RGBA,g.UNSIGNED_BYTE,im);g.generateMipmap(g.TEXTURE_2D);
+        g.texImage2D(g.TEXTURE_2D,0,g.RGBA,g.RGBA,g.UNSIGNED_BYTE,im);g.texParameteri(g.TEXTURE_2D,g.TEXTURE_MIN_FILTER,g.LINEAR);
       }
       g.bindTexture(g.TEXTURE_2D,this.textures.get(im));g.uniform1f(this.alpha,alpha);
       g.bufferData(g.ARRAY_BUFFER,data,g.STREAM_DRAW);g.bufferData(g.ELEMENT_ARRAY_BUFFER,indices,g.STREAM_DRAW);

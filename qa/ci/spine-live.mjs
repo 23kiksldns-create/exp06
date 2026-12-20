@@ -248,7 +248,7 @@ async function main() {
       result.moving=['angel','devil'].map((f,i)=>result.forms[i].filter(x=>new Set(result.trace.map(s=>s.points[x]?.join(',')).filter(Boolean)).size>1));
       delete result.trace;
       result.min=Math.min(...Object.values(result.metrics).map(m=>m.min));
-      result.pass=(!args.fps||result.series?.pass===true)&&result.moving.every(x=>['torso','arm','legs','hair','wing_l','wing_r','upper','hand','head','front_hair','back_leg','back_upper','back_arm','back_hand','skirt','mouth','eye','back_eye'].every(id=>x.some(src=>src.endsWith('_rig_'+id+'.png'))))&&result.min>=1&&!Object.keys(result.unknown).length&&result.readyMs<=(ENGINE==='webkit'?4000:3000)&&result.bytes>0&&result.bytes<=15000000;
+      result.pass=(!args.fps||result.series?.pass===true)&&result.moving.every(x=>['torso','arm','legs','hair','wing_l','wing_r','upper','hand','head','front_hair','back_leg','back_upper','back_arm','back_hand','skirt','lining','mouth','eye','back_eye'].every(id=>x.some(src=>src.endsWith('_rig_'+id+'.png'))))&&result.min>=1&&!Object.keys(result.unknown).length&&result.readyMs<=(ENGINE==='webkit'?4000:3000)&&result.bytes>0&&result.bytes<=15000000;
       console.log('Minimums',JSON.stringify(Object.fromEntries(Object.entries(result.metrics).filter(([,v])=>v.min<1.01).map(([k,v])=>[k,v.min]))),'unknown',result.unknown,'bytes',result.bytes);
       console.log(id,result.readyMs,result.min,result.moving.map(x=>x.length));
       const video=page.video();await ctx.close();

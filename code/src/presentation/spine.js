@@ -35,16 +35,10 @@ function prepare(parts){
   return Promise.all(parts.map(({src,trim,source})=>{
     if(!pending.has(src)){
       const im=new Image();im.src=src;
-      pending.set(src,im.decode().then(async()=>{
-        if(im.naturalWidth!==source[0]||im.naturalHeight!==source[1])throw Error('Incorrect native size '+src);
-        let bitmap=im;
-        if(trim&&typeof createImageBitmap==='function'){
-          // Copy only the opaque bounds and a transparent mipmap gutter.
-          // No resize options. The splash and field reuse the same pixels.
-          try{bitmap=await createImageBitmap(im,...trim);}catch{/* untrimmed fallback */}
-          if(bitmap!==im&&(bitmap.width!==trim[2]||bitmap.height!==trim[3]))throw Error('Scaled crop '+src);
-        }
-        images.set(src,{bitmap,trimmed:bitmap!==im});
+      pending.set(src,im.decode().then(()=>{
+        const [width,height]=trim?trim.slice(2):source;
+        if(im.naturalWidth!==width||im.naturalHeight!==height)throw Error('Incorrect native size '+src);
+        images.set(src,{bitmap:im,trimmed:!!trim});
       }));
     }
     return pending.get(src);

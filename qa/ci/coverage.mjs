@@ -4,10 +4,10 @@ import {execFileSync} from 'node:child_process';
 import {join} from 'node:path';
 export function coverage(layers,root,contours){
   const forms={},parts=[];
-  const alpha=src=>execFileSync('python3',['-c',
-    'from PIL import Image;import sys;sys.stdout.buffer.write(Image.open(sys.argv[1]).getchannel("A").tobytes())',join(root,src)]);
-  for(const {src,id,indices,uv,source:[w,h]} of layers){
-    const mask=alpha(src),inside=new Uint8Array(mask.length),outline=[];
+  const alpha=(src,trim)=>execFileSync('python3',['-c',
+    'from PIL import Image;import sys;a=Image.open(sys.argv[1]).getchannel("A");p=Image.new("L",(790,1098)) if len(sys.argv)>2 else a;p.paste(a,tuple(map(int,sys.argv[2:4]))) if p is not a else None;sys.stdout.buffer.write(p.tobytes())',join(root,src),...(trim||[]).map(String)]);
+  for(const {src,id,trim,indices,uv,source:[w,h]} of layers){
+    const mask=alpha(src,trim),inside=new Uint8Array(mask.length),outline=[];
     const visible=new Set();
     const master=src.split('_rig_')[0]+'_idle.png';
     const merged=forms[master]??=new Uint8Array(mask.length);
@@ -34,7 +34,7 @@ export function coverage(layers,root,contours){
     for(let i=0;i<mask.length;i++)if(mask[i]){
       painted++;
       if(!inside[i]){lost++;first??=[i%w,Math.floor(i/w)];}
-      else if(id!=='smile'&&!id.startsWith('blink'))merged[i]=1;
+      else if(id!=='lining'&&id!=='smile'&&!id.startsWith('blink'))merged[i]=1;
     }
     contours.set(src,{visible:[...visible],outline,mask});
     parts.push({src,painted,lost,first,vertices:visible.size,outline:outline.length});

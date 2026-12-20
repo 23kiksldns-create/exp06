@@ -87,13 +87,24 @@ export async function cutH09(page,dir){
    function distance([a,b,c,d],x,y){
     return ((y-b)*(c-a)-(x-a)*(d-b))/Math.hypot(c-a,d-b);
    }
-   for(const id of ['wingL','wingR','hair','backLeg','legs','skirt','backUpper','body','head','frontHair','backArm','backHand','eye','backEye','mouth','upper','arm','hand']){
+   const angel=cut.elbow[0]>400;
+   // The inner lining sits behind both moving thighs. Restrict its shape
+   // to the dress opening and draw hidden folds at native H09 resolution.
+   ctx.clearRect(0,0,w,h);
+   const fabric=ctx.createLinearGradient(angel?266:372,0,angel?421:526,0);
+   const palette=angel?['#a66f86','#e3b2bb','#a16e7d','#e4b7c1','#9f6b84']:['#573247','#ad7184','#573144','#9e6273','#572d47'];
+   palette.forEach((v,i)=>fabric.addColorStop(i/4,v));
+   ctx.fillStyle=fabric;
+   ctx.fill(poly(angel?[[241,508],[423,484],[416,691],[393,758],[363,733],[349,790],[319,753],[298,802],[267,727]]:
+      [[353,500],[554,487],[517,781],[486,745],[467,804],[437,775],[416,801],[385,765],[367,696]]));
+   const lining=ctx.getImageData(0,0,w,h).data;
+   for(const id of ['wingL','wingR','hair','lining','backLeg','legs','skirt','backUpper','body','head','frontHair','backArm','backHand','eye','backEye','mouth','upper','arm','hand']){
     const dst=ctx.createImageData(w,h);
     let L=w,T=h,R=0,B=0,count=0;
     for(let y=0;y<h;y++)for(let x=0;x<w;x++){
      const i=4*(y*w+x)+3;if(!src.data[i])continue;
      const far=!!sleeve[i],high=!!(raised[i]&&!far),curl=!!(lock[i]&&strand[i]&&!far&&!high);
-     const bang=curl&&fringe[i];
+     const bang=curl&&fringe[i]&&y>155;
      // The H09 wing masks have a few uncovered tips. Include these
      // contours in the wing cut, never on a separate dress/leg attachment.
      const edgeL=x<(cut.elbow[0]>400?163:153)&&y<709;
@@ -101,9 +112,10 @@ export async function cutH09(page,dir){
      const l=!!((edgeL||left[i]&&wl[i])&&!far&&!curl&&!high),r=!!((edgeR||right[i]&&wr[i])&&!far&&!curl&&!high);
      const elbow=distance(cut.elbow,x,y),wrist=distance(cut.cuff,x,y);
      let keep=false,underpaint=false;
-     if(id==='wingL')keep=l;
+     if(id==='lining')keep=!!lining[i]&&src.data[i]===255;
+     else if(id==='wingL')keep=l;
      else if(id==='wingR')keep=r;
-     else if(id==='hair')keep=curl&&!bang;
+     else if(id==='hair')keep=curl&&(!bang||y<198||y>302);
      else if(id==='frontHair')keep=!!bang;
      else if(id==='backHand')keep=high&&(y<cut.wristY+5&&(cut.elbow[0]>400?x>cut.wristX-12:x<cut.wristX+12));
      else if(id==='backArm')keep=high&&y<=cut.wristY+86&&!(y<cut.wristY&&(cut.elbow[0]>400?x>cut.wristX:x<cut.wristX));
@@ -120,32 +132,46 @@ export async function cutH09(page,dir){
       // The DEVIL corset lifts relative to the front thigh around
       // win 1.2 s. Carry the upper ruffle below the waist cut.
       if(id==='body')keep=(!face[i]||y>167)&&y<(cut.elbow[0]>400?485:510);
-      if(id==='legs')keep=!!nearLeg[i];
-      if(id==='backLeg')keep=!!(rearLeg[i]&&!nearLeg[i]);
-      if(id==='skirt')keep=y>=377&&(!nearLeg[i]&&!rearLeg[i]||y<548);
+      const feet=y>=(angel?933:922);
+      const near=feet?(angel?x>=405:x<414):!!nearLeg[i];
+      const rear=feet?!near:!!(rearLeg[i]&&!near);
+      if(id==='legs')keep=near;
+      if(id==='backLeg')keep=rear;
+      if(id==='skirt')keep=y>=377&&(!near&&!rear||y<548);
      }
+     // The neighbouring cut overlaps the shoulder and temple inside the
+     // original silhouette. These pixels stay underneath the moving locks.
+     if(id==='body'&&curl&&y>147&&y<338&&(cut.elbow[0]>400?x<475:x>322))keep=true;
+     if(id==='head'&&curl&&y<189&&(cut.elbow[0]>400?x<461:x>327))keep=true;
+     if(id==='wingL'&&high&&wl[i]&&x<285&&y>200)keep=true;
+     if(id==='wingR'&&high&&wr[i]&&x>551&&y>200)keep=true;
      if(!keep)continue;
      // The eye and lip pixels are on their respective foreground slots.
      // Only underneath their exact footprints add a skin-colour backing.
-     dst.data.set(underpaint?[248,211,202,src.data[i]]:src.data.subarray(i-3,i+1),i-3);count++;
+     dst.data.set(id==='lining'?lining.subarray(i-3,i+1):underpaint?[248,211,202,src.data[i]]:src.data.subarray(i-3,i+1),i-3);count++;
      L=Math.min(L,x);T=Math.min(T,y);R=Math.max(R,x+1);B=Math.max(B,y+1);
     }
     if(!count)throw Error('Empty cut '+id);
-    ctx.putImageData(dst,0,0);
+
     let probe,best=Infinity;
     for(let y=T;y<B;y++)for(let x=L;x<R;x++){
      const d=(x-(L+R)/2)**2+(y-(T+B)/2)**2;
      if(dst.data[(y*w+x)*4+3]>192&&d<best){best=d;probe=[(x+.5)/w,(y+.5)/h];}
     }
     if(!probe)throw Error('Missing solid pixel '+id);
-    result[id]={probe,box:[L/w,T/h,(R-L)/w,(B-T)/h],count,png:canvas.toDataURL().split(',')[1]};
+    const left=Math.max(0,L-16),top=Math.max(0,T-16);
+    const bitmap=document.createElement('canvas');
+    bitmap.width=Math.min(w,R+16)-left;bitmap.height=Math.min(h,B+16)-top;
+    bitmap.getContext('2d').putImageData(dst,-left,-top);
+    result[id]={probe,box:[L/w,T/h,(R-L)/w,(B-T)/h],count,
+      trim:[left,top,bitmap.width,bitmap.height],png:bitmap.toDataURL().split(',')[1]};
    }
    return result;
   },{idle:read(art.idle),cut:cuts[form],hair:read(originals.hair),wings:[read(originals.wingL),read(originals.wingR)]});
-  art.layers=Object.entries(parts).map(([id,{box,count,png,probe}])=>{
+  art.layers=Object.entries(parts).map(([id,{box,count,png,probe,trim}])=>{
    const name='heroine_'+form+'_rig_'+({wingL:'wing_l',wingR:'wing_r',body:'torso'}[id]||id.replace(/[A-Z]/g,c=>'_'+c.toLowerCase()))+'.png';
    const raw=Buffer.from(png,'base64');writeFileSync(dir+'/'+name,raw);
-   return {id,box,probe,source:art.idle.source,pivot:originals[id]?.pivot||[box[0]+box[2]/2,box[1]+box[3]/2],
+   return {id,box,probe,trim,source:art.idle.source,pivot:originals[id]?.pivot||[box[0]+box[2]/2,box[1]+box[3]/2],
     src:'assets/art/'+name,master:art.idle.sha256,sha256:createHash('sha256').update(raw).digest('hex'),count};
   });
  }

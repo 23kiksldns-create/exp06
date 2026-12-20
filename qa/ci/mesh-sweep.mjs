@@ -98,7 +98,24 @@ function seams(layers,before,after){
   for(let n=0;n<layers.length;n++){
     const a=before[n],b=after[n],{src}=layers[n];
     if(!a&&!b)continue;
-    if(!a||!b){result.pass=false;(result.visibilityChanges??=[]).push(src);continue;}
+    if(!a||!b){
+      // A discrete Spine attachment key replaces the whole mouth. Never
+      // pair vertices belonging to two different meshes. Check the same
+      // slot-space lip landmark, plus exclusive visibility on both sides.
+      const l=layers[n];
+      if(l.slot.data.name!=='character_mouth'){result.pass=false;(result.visibilityChanges??=[]).push(src);continue;}
+      const other=layers.findIndex((m,j)=>j!==n&&m.slot===l.slot&&m.src.split('_rig_')[0]===src.split('_rig_')[0]);
+      if(other<0||!!before[other]===!!a||!!after[other]===!!b)throw Error('Missing or duplicated mouth at boundary');
+      if(!a)continue;
+      const into=layers[other];
+      const uv=src.includes('_angel_')?[342/790,152/1098]:[459/790,136/1098];
+      const start=texturePoint({...l,xy:a},uv),end=texturePoint({...into,xy:after[other]},uv);
+      if(!start||!end)throw Error('Lost lip landmark');
+      const jump=Math.hypot(start[0]-end[0],start[1]-end[1])*MAX_PHYSICAL_HEIGHT/2920;
+      (result.mouthBoundaries??=[]).push({src,to:into.src,jump});
+      if(jump>1)result.pass=false;
+      continue;
+    }
     const {visible,outline}=contours.get(src);
     const delta=b.map((v,i)=>(v-a[i])*MAX_PHYSICAL_HEIGHT/2920);
     for(const i of visible){
@@ -223,8 +240,8 @@ result.pass&&=['idle','win'].every(to=>result.changes.some(c=>c.to===to&&c.from!
 result.allBonePass=result.maxJump<=1;
 result.maxDelay=Math.max(...result.changes.map(c=>c.delay||0));
 result.pass&&=['idle','win'].every(clip=>['mouth','smile'].every(to=>result.mouthSwitches.some(m=>m.from&&m.clip===clip&&m.to===to)));
-result.pass&&=Object.keys(result.motion).length===42&&Object.values(result.motion).every(m=>m.motion>0);
-result.pass&&=Object.keys(result.worst).length===42&&result.repeats>0&&result.maxJump<=1;
+result.pass&&=Object.keys(result.motion).length===44&&Object.values(result.motion).every(m=>m.motion>0);
+result.pass&&=Object.keys(result.worst).length===44&&result.repeats>0&&result.maxJump<=1;
 writeFileSync(join(process.argv[2],'strain.json'),JSON.stringify(heat));
 writeFileSync(join(process.argv[2],'sweep.json'),JSON.stringify(result,null,2));
 console.log('Boundary',result.maxVisible,result.maxContour,result.maxDelay,result.jump,result.unresolved);

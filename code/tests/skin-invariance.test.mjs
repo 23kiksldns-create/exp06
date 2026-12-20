@@ -110,12 +110,16 @@ test('audio pack identical; art = exactly the files each skin references', { ski
       for(const layer of [...rig.layers,rig.blink,rig.blinkBack,rig.mouths.smile]){
         const png=b.files.get(layer.src);
         const size=[png.readUInt32BE(16),png.readUInt32BE(20)];
-        assert.deepEqual(size,layer.source);
+        assert.deepEqual(size,layer.trim?layer.trim.slice(2):layer.source);
         if(layer===rig.blink||layer===rig.blinkBack){
           const expected=layer.src.includes('_angel_')?[310,100,92,38]:[378,84,98,58];
           assert.deepEqual(layer.crop,expected);
           assert.deepEqual(size,expected.slice(2).map(n=>n*2));
-        }else assert.deepEqual(size,[790,1098]);
+        }else{
+          assert.deepEqual(layer.source,[790,1098]);
+          const [x,y,w,h]=layer.trim||[0,0,...size];
+          assert.ok(x>=0&&y>=0&&x+w<=790&&y+h<=1098&&w>0&&h>0);
+        }
         assert.equal(sha(b.files.get(layer.src)),layer.sha256);
       }
     }
