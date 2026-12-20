@@ -1,4 +1,5 @@
 name: EXP06 Spine
+run-name: EXP06 ${{ inputs.plan }} ${{ inputs.snapshot }}
 
 on:
   workflow_dispatch:

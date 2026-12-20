@@ -6,8 +6,7 @@ set -euo pipefail
 TASK="${1:?usage: run.sh <task>}"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
-# Clean any macOS AppleDouble resource-fork files from unpacked snapshot
-find "$ROOT" -maxdepth 6 -name '._*' -delete 2>/dev/null || true
+
 
 OUT_DIR="$ROOT/ci-results/$TASK"
 mkdir -p "$OUT_DIR"
@@ -17,6 +16,7 @@ EXIT_CODE=0
 
 build_dist() {
   echo "=== Building frontend dist ==="
+  python3 code/scripts/h09-native.py
   node qa/ci/native.mjs
   (cd "$ROOT/code" && npm run build)
 }

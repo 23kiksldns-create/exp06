@@ -1,6 +1,7 @@
 {
   "schema": "exp06.ci-plans.v1",
   "plans": {
+    "spine_native": {"tasks":["spine_webkit","spine_motion","smoke"]},
     "spine_target": {"tasks":["smoke","spine_motion","spine_webkit","spine_film"]},
     "spine_probe": {"tasks":["spine_probe"]},
     "smoke": {

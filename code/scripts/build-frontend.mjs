@@ -22,6 +22,19 @@ export const FRONTEND_VERSION = '1.8.3';
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 
 export function buildFrontend({ skin, assetsDir, mathDir, profileDir, out, studio = false, qaClock = false, idleBoard = 'abcdefghabcdefghaabcdefgh' }) {
+  // Compile a separate skin for the shipped renderer. Archive skins and their
+  // legacy full-pose exports remain intact in source control.
+  skin=structuredClone(skin);
+  const native=join(ROOT,'../build/native');
+  const originals=JSON.parse(readFileSync(join(native,'h09.json'),'utf8'));
+  for(const key of ['heroine','heroineBonus']){
+    const rig=skin.assets.heroineRig[key];
+    const form=skin.assets[key].includes('angel')?'angel':'devil';
+    const art=originals[form];
+    skin.assets[key]=art.idle.src;
+    const {faces,mouths,keyPoses,...rest}=rig;
+    skin.assets.heroineRig[key]={...rest,layers:art.layers,blink:art.blink};
+  }
   const errs = validateSkin(skin);
   if (errs.length) throw new Error('skin invalid:\n - ' + errs.join('\n - '));
   if (existsSync(out)) rmSync(out, { recursive: true });
@@ -54,8 +67,9 @@ export function buildFrontend({ skin, assetsDir, mathDir, profileDir, out, studi
   copy('src/app/styles.css', 'styles.css');
   // painted art referenced by the skin only (assets/art/<file> <- <assetsDir>/<file>)
   for (const r of new Set(skinArtRefs(skin))) {
-    const nativeSky = /^assets\/art\/bg_(base|bonus)_(portrait|landscape)(_960|_5k)?\.webp$/.test(r);
-    const src = join(nativeSky ? join(ROOT,'../build/native') : assetsDir, r.replace(/^assets\/art\//, ''));
+    const file=r.replace(/^assets\/art\//, '');
+    const src=file.startsWith('heroine_') ? join(ROOT,'../assets/owner-final/heroine-h09',file)
+      : join(native,file);
     if (!existsSync(src)) throw new Error('missing painted asset ' + src);
     copyFileSync(src, join(out, r));
   }

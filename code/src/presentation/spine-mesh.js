@@ -5,13 +5,13 @@ const slots = {wingL:'b_headwing_1',wingR:'b_headwing_2',body:'body',legs:'f_leg
   arm:'f_arm',armNear:'b_arm',hair:'b_hair_3',blink:'f_eyelid_closed'};
 const clamp = x => Math.min(1,Math.max(0,x));
 const split = (a,b,t) => [[a,1-t],[b,t]];
-function weights(id,x,y,rig) {
+function weights(id,x,y,rig,pivot) {
   const B='body4',H='body21',P='body2';
   const neck=clamp((.24-y)/.08),hip=clamp((y-.23)/.10);
   const base=[[B,1-hip-neck],[H,neck],[P,hip]];
   if(id==='legs')return split(P,'f_leg2',clamp((y-.42)/.42)*.28);
   if(id==='wingL'||id==='wingR'){
-    const left=id==='wingL',root=rig.skeleton['wingRoot'+(left?'L':'R')];
+    const left=id==='wingL',root=pivot;
     return split(B,left?'b_headwing_1':'b_headwing_5',.25*clamp(Math.abs(x-root[0])/.28));
   }
   if(id==='hair')return split(H,'b_hair_15',.44*clamp((y-.10)/.30));
@@ -22,14 +22,14 @@ function weights(id,x,y,rig) {
   return base;
 }
 export function bind(s,rig){
-  return [...rig.layers,{...rig.blink,id:'blink'}].map(({id,box,src})=>{
+  return [...rig.layers,{...rig.blink,id:'blink'}].map(({id,box,src,source,pivot})=>{
     const slot=s.findSlot('character_'+slots[id]),a=new S.MeshAttachment(slot.data.name,null);
     const [x0,y0,w,h]=box,cols=Math.ceil(w*16),rows=Math.ceil(h*27);
     const uv=[],idx=[],bones=[],vertices=[];
     for(let j=0;j<=rows;j++)for(let i=0;i<=cols;i++){
       const u=i/cols,v=j/rows,x=x0+w*u,y=y0+h*v;
       const X=(x-.5)*2100,Y=(.5-y)*2920+460;
-      const links=weights(id,x,y,rig).filter(([,w])=>w>0);
+      const links=weights(id,x,y,rig,pivot).filter(([,w])=>w>0);
       bones.push(links.length);
       for(const [name,weight] of links){
         const bone=s.findBone('character_'+name),p=bone.appliedPose;
@@ -37,13 +37,13 @@ export function bind(s,rig){
         bones.push(bone.data.index);
         vertices.push((dx*p.d-dy*p.b)/d,(dy*p.a-dx*p.c)/d,weight);
       }
-      uv.push(u,v);
+      uv.push(x,y);
       const k=j*(cols+1)+i;
       if(j<rows&&i<cols)idx.push(k,k+1,k+cols+1,k+1,k+cols+2,k+cols+1);
     }
     a.bones=bones;a.vertices=new Float32Array(vertices);a.worldVerticesLength=uv.length;
     a.triangles=new Uint16Array(idx);a.regionUVs=new Float32Array(uv);a.path=src;
-    return {id,a,slot,src,xy:new Float32Array(uv.length),data:new Float32Array(uv.length*2)};
+    return {id,a,slot,src,source,xy:new Float32Array(uv.length),data:new Float32Array(uv.length*2)};
   });
 }
 function shader(gl,program,type,source){
@@ -86,7 +86,7 @@ void main(){color=alpha*texture(tex,uv);}`);
     g.viewport(0,0,c.width,c.height);g.uniform2f(this.size,w,h);g.clear(g.COLOR_BUFFER_BIT);
   }
   draw(s,layers,images,x,y,h,report){
-    for(const {a,xy,data,slot,id,src} of layers){
+    for(const {a,xy,data,slot,id,src,source} of layers){
       const im=images.get(src),alpha=slot.appliedPose.color.a;
       if(!im||alpha<.001||!slot.bone.active||id==='blink'&&!slot.appliedPose.getAttachment())continue;
       a.computeWorldVertices(s,slot,0,xy.length,xy,0,2);
@@ -96,7 +96,7 @@ void main(){color=alpha*texture(tex,uv);}`);
         data[j*2+1]=xy[j+1]=y+(460-xy[j+1])*h/2920;
         data[j*2+2]=uv[j];data[j*2+3]=uv[j+1];
       }
-      if(report)report(src,xy,rasterMinimum({xy,uv,indices,width:im.width,height:im.height,dpr:devicePixelRatio}));
+      if(report)report(src,xy,rasterMinimum({xy,uv,indices,width:im.naturalWidth,height:im.naturalHeight,sourceWidth:source[0],sourceHeight:source[1],dpr:devicePixelRatio}),{id,uv,indices,alpha});
       const g=this.gl;
       if(!g){paintTriangles(this.ctx,im,xy,uv,indices,alpha);continue;}
       if(!this.textures.has(im)){

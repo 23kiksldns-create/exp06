@@ -55,7 +55,12 @@ async function main() {
       page.on('pageerror',e=>{raw.errors.push(String(e));console.log(e.stack);});
       page.on('console',m=>{if(m.type()==='error')raw.errors.push(m.text());});
       page.on('request',r=>{if(/\.(mp4|webm|mov)\b/.test(r.url()))raw.errors.push(r.url());});
-      await page.addInitScript(sizes=>{
+      const loaded=[];
+      page.on('response',r=>{
+        if(!r.ok())raw.errors.push([r.status(),r.url()]);
+        if(r.request().method()==='GET')loaded.push([new URL(r.url()).pathname,Number(r.headers()['content-length'])]);
+      });
+      await page.addInitScript(({sizes,immediate})=>{
         window.sizes=sizes;
         window.trace=[];window.metrics={};window.pixels={};window.unknown={};window.pendingCanvas={};
         const inspectSource=(f,el,b,fit)=>{
@@ -79,7 +84,10 @@ async function main() {
           const play=document.getElementById('splashPlay');
           if(play&&!play.hidden&&!play.disabled&&!window.playReady){
             const r=play.getBoundingClientRect();
-            if(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.closest('#splashPlay'))window.playReady=performance.now();
+            if(window.__exp06?.splash().ready&&document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.closest('#splashPlay')){
+              window.playReady=performance.now();
+              if(immediate){window.playClick=performance.now();play.click();}
+            }
           }
           const hero=window.__exp06?.hero();
           const phase=[app.className,document.querySelector('#overlay>div')?.className,hero?.pose].join('|');
@@ -99,20 +107,29 @@ async function main() {
           }
         }
         requestAnimationFrame(frame);
-      },JSON.parse((await import('node:fs')).readFileSync('build/sizes.json')));
+      }, {sizes:JSON.parse((await import('node:fs')).readFileSync('build/sizes.json')),immediate:ENGINE==='webkit'});
       const sid='motion-'+id+'-'+Date.now();
       const url=baseUrl+'/index.html?sessionID='+sid+'&rgs_url='+encodeURIComponent(baseUrl)+'&lang=en&currency=USD';
       const shot=async label=>page.screenshot({path:join(out,id+'-'+label+'.jpg'),quality:90,scale:'css'});
       const start=Date.now();
       await page.goto(url,{waitUntil:'domcontentloaded'});
-      await page.waitForFunction(()=>window.playReady&&window.__exp06?.splash().ready,null,{timeout:25000});
+      try{
+        await page.waitForFunction(()=>window.playReady,null,{timeout:25000});
+      }catch(e){
+        result.diagnostic=await page.evaluate(()=>({play:document.getElementById('splashPlay')?.outerHTML,
+          app:document.querySelector('#app')?.className,splash:window.__exp06?.splash(),life:window.__exp06?.state.life,
+          frames:window.trace.length,resources:performance.getEntriesByType('resource').length}));
+        console.log('BOOT',result.diagnostic);await shot('failed');throw e;
+      }
       result.playReady=await page.evaluate(()=>window.playReady);
+      if(ENGINE!=='webkit'){
       await shot('intro');
       await page.evaluate(()=>{
         const btn=document.getElementById('splashPlay');
         if(!btn||btn.hidden||btn.disabled||!document.querySelector('#app.booting'))throw Error('play expired before input');
         window.playClick=performance.now();btn.click();
       });
+      }
       await page.waitForFunction(()=>{
         const btn=document.querySelector('#btnSpin'),r=btn.getBoundingClientRect();
         return !document.querySelector('#app.booting')&&!btn.disabled&&window.__exp06.state.life==='IDLE'&&document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.closest('#btnSpin');
@@ -120,7 +137,9 @@ async function main() {
       result.menuMs=await page.evaluate(()=>performance.now());
       result.waitForInput=await page.evaluate(()=>window.playClick-window.playReady);
       result.readyMs=result.menuMs-result.waitForInput;
-      result.bytes=await page.evaluate(()=>performance.getEntriesByType('resource').reduce((n,r)=>n+r.transferSize,0));
+      result.requests=loaded.slice();
+      result.bytes=result.requests.reduce((sum,[,n])=>sum+n,0);
+      result.transferSize=await page.evaluate(()=>performance.getEntriesByType('resource').reduce((n,r)=>n+r.transferSize,0));
       await page.waitForTimeout(500);await shot('base');
       await page.click('#btnModes');
       await page.click('.mode[data-m="HALO_AWAKENING"]');
@@ -139,7 +158,7 @@ async function main() {
       result.moving=['angel','devil'].map((f,i)=>result.forms[i].filter(x=>new Set(result.trace.map(s=>s.points[x]?.join(',')).filter(Boolean)).size>1));
       delete result.trace;
       result.min=Math.min(...Object.values(result.metrics).map(m=>m.min));
-      result.pass=result.moving.every(x=>x.length>=7)&&result.min>=1&&!Object.keys(result.unknown).length&&result.readyMs<=(ENGINE==='webkit'?4000:3000)&&result.bytes<=15000000;
+      result.pass=result.moving.every(x=>['torso','arm','legs','hair','wing_l','wing_r'].every(id=>x.some(src=>src.endsWith('_rig_'+id+'.png'))))&&result.min>=1&&!Object.keys(result.unknown).length&&result.readyMs<=(ENGINE==='webkit'?4000:3000)&&result.bytes>0&&result.bytes<=15000000;
       console.log('Minimums',JSON.stringify(Object.fromEntries(Object.entries(result.metrics).filter(([,v])=>v.min<1.01).map(([k,v])=>[k,v.min]))),'unknown',result.unknown,'bytes',result.bytes);
       console.log(id,result.readyMs,result.min,result.moving.map(x=>x.length));
       const video=page.video();await ctx.close();

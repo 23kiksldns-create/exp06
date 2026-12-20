@@ -17,4 +17,16 @@ with zipfile.ZipFile(z) as f:
  for n in json.load(open('qa/ci/timelines.json')):
   assert f.read('lib/spine/rig/'+n+'.skel')==Path('code/spine/rig/'+n+'.skel').read_bytes()
 from PIL import Image
-Path('build/sizes.json').write_text(json.dumps({f.name:Image.open(f).size for f in (root/'assets/art').glob('*.webp')}))
+native=json.load(open('build/native/vectors.json'))
+sources={}
+for f in (root/'assets/art').iterdir():
+ size=list(Image.open(f).size)
+ if f.name.startswith('heroine_'):
+  assert size==[790,1098] and f.read_bytes()==(Path('assets/owner-final/heroine-h09')/f.name).read_bytes()
+  kind='H09 native'
+ else:
+  assert size==native[f.name] and f.read_bytes()==(Path('build/native')/f.name).read_bytes()
+  kind='vector'
+ sources[f.name]=dict(kind=kind,dimensions=size,sha256=hashlib.sha256(f.read_bytes()).hexdigest())
+(out/'sources.json').write_text(json.dumps(sources,indent=2))
+Path('build/sizes.json').write_text(json.dumps({k:v['dimensions'] for k,v in sources.items()}))
