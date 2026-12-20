@@ -399,7 +399,7 @@ async function trySafariDriver(baseUrl) {
       }
       if (actual.w !== sc.w || actual.h !== sc.h || actual.dpr !== sc.dpr) {
         phases.push({scenario:sc.name, requested:sc, actual, viewport:actual.w+'x'+actual.h+'@'+actual.dpr,
-          frameCount:0, pass:false, reason:'SAFARI_VIEWPORT_UNAVAILABLE'});
+          frameCount:0, frameP95Ms:null, frameMaxMs:null, longTasksOver50Ms:null, consoleErrors:null, pass:false, reason:'SAFARI_VIEWPORT_UNAVAILABLE'});
         continue;
       }
       if (renderer === 'unknown') {
@@ -538,7 +538,7 @@ async function runWebKitEngine(baseUrl) {
         longTaskDurationsMs: perf.longTasks,
         consoleErrors: errors.length,
         errorSamples: errors.slice(0, 5),
-        pass: Boolean(p95 <= 17.0 && max <= 34.0 && perf.longTasks.length === 0 && errors.length === 0),
+        pass: Boolean(perf.frames.length >= 30 && p95 <= 17.0 && max <= 34.0 && perf.longTasks.length === 0 && errors.length === 0),
       });
       await ctx.close();
     }
@@ -573,7 +573,7 @@ async function main() {
     // report dryRun=true / realHardwareGpu=false / pass=false honestly in JSON, while exiting 0 when non-GPU checks
     // (0 console errors across all 6 phases, 0 macOS WebKit longTasks, valid report) pass; Chrome main-thread p95 <= 8ms
     // is verified on Linux Subzero in qa/perf-v2.json and on real Mac Metal GPU when run without --dryRun.
-    const dryRunChecksPass = totalConsoleErrors === 0 && wkLongTasks === 0 && allPhases.length >= 6;
+    const dryRunChecksPass = totalConsoleErrors === 0 && wkLongTasks === 0 && allPhases.length >= 6 && allPhases.every(p=>p.frameCount>0);
     const exitOk = isRealGpu ? allPass : (DRY_RUN ? dryRunChecksPass : allPass);
 
     const report = {

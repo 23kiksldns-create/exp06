@@ -69,10 +69,10 @@ async function main() {
 
     const sid = `smoke-${ENGINE}-${Date.now()}`;
     await page.goto(`${baseUrl}/index.html?sessionID=${sid}&rgs_url=${encodeURIComponent(baseUrl)}&lang=en&currency=USD&nosplash=1`, { waitUntil: 'load' });
-    await page.waitForFunction(() => window.__exp06?.state && !document.getElementById('app').classList.contains('booting'), { timeout: 25000 });
+    await page.waitForFunction(() => window.__exp06?.state && !document.getElementById('app').classList.contains('booting'), null, { timeout: 25000 });
     await fetch(`${baseUrl}/__qa/balance`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sessionID: sid, amount: 5000000000 }) });
     await page.reload({ waitUntil: 'load' });
-    await page.waitForFunction(() => window.__exp06?.state && !document.getElementById('app').classList.contains('booting'), { timeout: 25000 });
+    await page.waitForFunction(() => window.__exp06?.state && !document.getElementById('app').classList.contains('booting'), null, { timeout: 25000 });
 
     await page.screenshot({path:join(dirname(OUT),'base.jpg')});
     const renderer = await page.evaluate(() => {
@@ -86,9 +86,19 @@ async function main() {
 
     // Enable Turbo for brisk 20-round verification (first 2 Normal, rest Turbo/Skip + final HALO_AWAKENING!)
     let balMismatches = 0, fmtErrors = 0, completed = 0;
-    const issues = [];
+    const issues = [], rounds = [], ids = new Set();
+    const snapshot=async()=>{
+      const res=await fetch(baseUrl+'/__qa/snapshot',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({sessionID:sid})});
+      if(!res.ok)throw Error('mock snapshot '+res.status);
+      return res.json();
+    };
+    let previous=await snapshot(), skips=0;
+    if(previous.active||previous.ledger.length)throw Error('dirty session');
+    try {
     for (let i = 0; i < ROUNDS; i++) {
       if (i === 2) await page.click('#btnTurbo');
+      const before=await page.evaluate(()=>window.__exp06.state.rounds);
+      if(before!==i)throw Error('unexpected prior count '+before+' vs '+i);
       const isBonus = (i === ROUNDS - 1);
       if (isBonus) {
         await page.click('#btnModes');
@@ -99,22 +109,41 @@ async function main() {
       } else {
         await page.click('#btnSpin');
       }
-      await page.waitForFunction(() => window.__exp06?.state?.busy || document.getElementById('btnSpin')?.classList.contains('busy'), { timeout: 10000 }).catch(() => {});
-      const end = Date.now() + 30000;
-      while (Date.now() < end) {
-        const busy = await page.evaluate(() => {
-          const ov = document.getElementById('overlay');
-          if (ov && !ov.hidden) ov.click();
-          return !!window.__exp06?.state?.busy;
-        });
-        if (!busy) break;
-        if (i >= 4) await page.evaluate(() => document.getElementById('btnSpin')?.click());
+      // A fast settlement can finish before the first busy sample.
+      await page.waitForFunction(n=>window.__exp06.state.busy||window.__exp06.state.rounds===n+1,before,{timeout:10000});
+      const end=Date.now()+45000;
+      let skipped=false;
+      while(Date.now()<end){
+        const state=await page.evaluate(allowSkip=>{
+          const api=window.__exp06;
+          if(!api.state.busy)return 'settled';
+          const ov=document.getElementById('overlay');
+          if(ov&&!ov.hidden){ov.click();return 'overlay';}
+          if(allowSkip&&api.state.life==='PRESENTING'){
+            document.getElementById('btnSpin').click();
+            return api.state.skip?'skipped':'pending';
+          }
+          return 'pending';
+        },i>=4&&!isBonus&&!skipped);
+        if(state==='settled')break;
+        if(state==='skipped'){skipped=true;skips++;}
         await page.waitForTimeout(80);
       }
-      await page.waitForFunction(() => !window.__exp06?.state?.busy, { timeout: 20000 });
+      await page.waitForFunction(n=>!window.__exp06.state.busy&&window.__exp06.state.rounds===n+1,before,{timeout:20000});
+      const snap=await snapshot(), entry=snap.ledger.at(-1);
+      const current=await page.evaluate(()=>({n:window.__exp06.state.rounds,last:window.__exp06.lastRound()}));
+      const last=current.last, mode=isBonus?'HALO_AWAKENING':'BASE';
+      const valid=entry&&snap.ledger.length===previous.ledger.length+1&&entry.settled&&!snap.active&&
+        Number.isSafeInteger(entry.betID)&&!ids.has(entry.betID)&&entry.betID===last?.betID&&
+        entry.debit===entry.amount*(isBonus?100:1)&&entry.mode===mode&&last.mode===mode&&last.presented&&(!isBonus||last.presented.fsMode===true)&&
+        !last.presented.mismatch&&last.presented.payout===last.payoutMultiplier&&
+        BigInt(entry.amount)*BigInt(last.payoutMultiplier)/100n===BigInt(entry.payout)&&
+        previous.balance-entry.debit+entry.payout===snap.balance;
+      rounds.push({before,...current,entry,balance:snap.balance,skipped,valid:!!valid});
+      if(!valid)throw Error('ledger diverged '+JSON.stringify(rounds.at(-1)));
+      ids.add(entry.betID);previous=snap;
+      console.log('verified',current.n,entry.betID,mode,skipped);
       await page.waitForTimeout(120);
-
-      const snap = await (await fetch(`${baseUrl}/__qa/snapshot`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sessionID: sid }) })).json();
       const hud = await page.evaluate(() => ({
         bal: (document.getElementById('balance')?.textContent || '').trim(),
         win: (document.getElementById('win')?.textContent || '').trim(),
@@ -132,7 +161,9 @@ async function main() {
       completed++;
     }
 
-    const pass = completed === ROUNDS && balMismatches === 0 && fmtErrors === 0 && consoleErrors.length === 0;
+    if(ROUNDS>=6&&!skips)throw Error('no confirmed skips');
+    }catch(error){issues.push({type:'spin',error:String(error)});console.error(error);}
+    const pass = !issues.length && completed === ROUNDS && balMismatches === 0 && fmtErrors === 0 && consoleErrors.length === 0;
     const report = {
       schema: 'exp06.ci-smoke.v1',
       generatedAtUtc: new Date().toISOString(),
@@ -147,12 +178,12 @@ async function main() {
       thresholds: { minRounds: ROUNDS, maxBalanceMismatches: 0, maxFormatErrors: 0, maxConsoleErrors: 0 },
       measured: { completed, balMismatches, fmtErrors, consoleErrors: consoleErrors.length },
       consoleErrorSamples: consoleErrors.slice(0, 10),
-      issues,
+      rounds,skips,issues,
       pass,
     };
     writeFileSync(OUT, JSON.stringify(report, null, 2) + '\n');
     console.log(`SMOKE_${ENGINE.toUpperCase()} ${pass ? 'PASS' : 'FAIL'} rounds=${completed}/${ROUNDS} balErr=${balMismatches} fmtErr=${fmtErrors} conErr=${consoleErrors.length} renderer="${renderer}"`);
-    process.exit(pass ? 0 : 1);
+    if(!pass)process.exitCode=1;
   } finally {
     if (browser) await browser.close();
     try { await fetch(`${baseUrl}/__qa/shutdown`, { method: 'POST', body: '{}' }); } catch {}

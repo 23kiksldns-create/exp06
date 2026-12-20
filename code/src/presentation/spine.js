@@ -159,7 +159,7 @@ export class SpineScene {
     const update=now=>{
       if(!this.active)return;
       this.raf=requestAnimationFrame(update);
-      if(!document.hidden)this.stepAndRender(Math.min(.1,(now-then)/1000));
+      if(!document.hidden&&!$('app').classList.contains('booting'))this.stepAndRender(Math.min(.1,(now-then)/1000));
       then=now;
     };
     this.raf=requestAnimationFrame(update);
@@ -173,7 +173,7 @@ export class SpineScene {
     this.t+=dt;
     this.controls.setSpeed({skip:this.clock.skip,turbo:this.clock.speed>1});
     this.controls.advanceClock(dt);c.step(dt,this.controls);
-    this.stage.clear(this.w,this.h);
+    this.stage.clear(Math.ceil(this.w),Math.ceil(this.h));
     const height=Math.min(this.h*.89,this.w*1.25,1660/devicePixelRatio);
     const report=globalThis.__spineMeasure;
     this.stage.draw(c.skeleton,c[this.form],images,this.w/2,this.h/2,height,report);

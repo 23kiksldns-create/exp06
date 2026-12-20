@@ -1,6 +1,7 @@
 {
   "schema": "exp06.ci-plans.v1",
   "plans": {
+    "spine_target": {"tasks":["smoke","spine_motion","spine_webkit","spine_film"]},
     "spine_probe": {"tasks":["spine_probe"]},
     "smoke": {
       "description": "Build + 189 unit tests + game opens + 20 Chromium rounds with exact balance/win/currency verification",

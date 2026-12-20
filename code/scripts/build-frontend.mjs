@@ -54,7 +54,8 @@ export function buildFrontend({ skin, assetsDir, mathDir, profileDir, out, studi
   copy('src/app/styles.css', 'styles.css');
   // painted art referenced by the skin only (assets/art/<file> <- <assetsDir>/<file>)
   for (const r of new Set(skinArtRefs(skin))) {
-    const src = join(assetsDir, r.replace(/^assets\/art\//, ''));
+    const nativeSky = /^assets\/art\/bg_(base|bonus)_(portrait|landscape)(_960|_5k)?\.webp$/.test(r);
+    const src = join(nativeSky ? join(ROOT,'../build/native') : assetsDir, r.replace(/^assets\/art\//, ''));
     if (!existsSync(src)) throw new Error('missing painted asset ' + src);
     copyFileSync(src, join(out, r));
   }

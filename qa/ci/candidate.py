@@ -16,3 +16,5 @@ with zipfile.ZipFile(z) as f:
  for n in rels:assert (root/n).read_bytes()==(Path('build/spine-restored')/n).read_bytes()
  for n in json.load(open('qa/ci/timelines.json')):
   assert f.read('lib/spine/rig/'+n+'.skel')==Path('code/spine/rig/'+n+'.skel').read_bytes()
+from PIL import Image
+Path('build/sizes.json').write_text(json.dumps({f.name:Image.open(f).size for f in (root/'assets/art').glob('*.webp')}))
