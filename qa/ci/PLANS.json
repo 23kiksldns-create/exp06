@@ -1,6 +1,8 @@
 {
   "schema": "exp06.ci-plans.v1",
   "plans": {
+    "spine_focus":{"tasks":["spine_motion","spine_webkit"]},
+    "spine_records":{"tasks":["smoke","sync_desktop","sync_mobile"]},
     "spine_detail":{"tasks":["spine_motion"]},
     "spine_capture":{"tasks":["spine_motion","smoke","spine_webkit","sync_mobile","sync_desktop"]},
     "spine_sync":{"tasks":["sync_desktop","sync_mobile"]},

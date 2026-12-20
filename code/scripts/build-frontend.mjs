@@ -33,7 +33,7 @@ export function buildFrontend({ skin, assetsDir, mathDir, profileDir, out, studi
     const art=originals[form];
     skin.assets[key]=art.idle.src;
     const {faces,mouths,keyPoses,...rest}=rig;
-    skin.assets.heroineRig[key]={...rest,layers:art.layers,blink:art.blink,blinkBack:art.blinkBack};
+    skin.assets.heroineRig[key]={...rest,layers:art.layers,blink:art.blink,blinkBack:art.blinkBack,mouths:{smile:art.smile}};
   }
   const errs = validateSkin(skin);
   if (errs.length) throw new Error('skin invalid:\n - ' + errs.join('\n - '));

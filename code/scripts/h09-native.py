@@ -28,6 +28,11 @@ for form,spec in forms.items():
         layer=spec['layers'][key]
         x,y=spec['meta']['pivots'][key]
         layers.append(dict(id=key,pivot=[x/w,y/h],**region(layer['file'],layer['sha256'])))
+    smile=src/f'heroine_{form}_rig_mouth_smile.png'
+    expected={'angel':'c54ccb8abbe1f9bd8802f2c12095e686b6c51bc607333cf910779418a471571d',
+              'devil':'2d6558c7bf5ff7ee4df0560e40cdfc1e56c085f84890c704b8958a31305f8fe4'}
+    art[form]['smile']=region(str(smile.relative_to(root)),expected[form])
+    (out/smile.name).write_bytes(smile.read_bytes())
     art[form]['blink']=region(str((src/f'heroine_{form}_rig_face_blink.png').relative_to(root)))
 (out/'h09.json').write_text(json.dumps(art))
 print('Native H09',[(k,[(l['id'],[round(x,3) for x in l['box']]) for l in v['layers']]) for k,v in art.items()])

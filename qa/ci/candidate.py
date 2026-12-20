@@ -37,7 +37,7 @@ for f in (root/'assets/art').iterdir():
    count=0
    face={}
    if layer['id']=='head':
-    for feature in ('eye','backEye','mouth'):
+    for feature in ('eye','back_eye','mouth'):
      with Image.open(f.with_name(f.name.replace('_head.png','_'+feature+'.png'))) as detail:
       for i,pixel in enumerate(detail.convert('RGBA').getdata()):
        if pixel[3]:

@@ -14,8 +14,8 @@ const placements={
  hand:['f_hand',282,356,.65],
  backLeg:['b_leg',-555,45,.19],skirt:['dress',158,611,.28],
  backUpper:['b_forearm',-209,1085,.71],backArm:['b_arm',-541,1100,.73],backHand:['b_hand',-494,1358,1.05],
- frontHair:['f_hair_3',181,1124,.26],
- eye:['f_pupil',-90,1608,.74],backEye:['b_pupil',-241,1555,.7],mouth:['mouth',-160,1478,.67],
+ frontHair:['f_hair_3',306,1124,.26],
+ eye:['f_pupil',-90,1608,.74],backEye:['b_pupil',-241,1555,.7],mouth:['mouth',-160,1478,.67],smile:['mouth',-155,1478,.55],
  blink:['f_eyelid_closed',-109,1642,.32],blinkBack:['b_eyelid_closed',-261,1590,.32]
 };
 const quad=new Uint16Array([0,1,2,2,3,0]);
@@ -52,9 +52,10 @@ export function texturePoint({indices,uv,xy},[u,v]){
 }
 export function bind(s,rig){
   const head=rig.layers.find(l=>l.id==='head').box;
-  return [...rig.layers,{...rig.blink,id:'blink'},{...rig.blinkBack,id:'blinkBack'}].map(({id,box,src,source,probe,crop})=>{
+  return [...rig.layers,{...rig.mouths.smile,id:'smile'},{...rig.blink,id:'blink'},{...rig.blinkBack,id:'blinkBack'}].map(({id,box,src,source,probe,crop})=>{
     const [name,cx,cy,units]=placements[id];
-    const slot=s.findSlot('character_'+name),a=slot.appliedPose.getAttachment();
+    const slot=s.findSlot('character_'+name);
+    const a=id==='smile'?s.getAttachment(slot.data.index,'character_mouth_smile'):slot.appliedPose.getAttachment();
     if(!(a instanceof S.MeshAttachment||a instanceof S.RegionAttachment))throw Error('Missing native '+name);
     const region=a instanceof S.RegionAttachment,n=region?8:a.worldVerticesLength;
     const xy=new Float32Array(n),uv=new Float32Array(n),data=new Float32Array(n*2);
@@ -83,7 +84,7 @@ export function bind(s,rig){
     // Register the face details at constant offsets in their own slot
     // bone coordinates. Spine itself transforms those offsets, so they
     // rotate with the face without changing the bind vertices or weights.
-    if(['eye','backEye','mouth','blink','blinkBack'].includes(id)){
+    if(['eye','backEye','mouth','smile','blink','blinkBack'].includes(id)){
       const dx=placements.head[1]+sign*(u-head[0]-head[2]/2)*W*2920/H-cx;
       const dy=placements.head[2]-(v-head[1]-head[3]/2)*2920-cy;
       const {a:A,b:B,c:C,d:D}=slot.bone.appliedPose,det=A*D-B*C;
@@ -97,9 +98,14 @@ export function bind(s,rig){
 export function projectLayer(s,l){
   const {a,slot,xy,k,sign,ox,oy}=l,p=slot.appliedPose;
   if(!slot.bone.active||!p.color.a||!p.getAttachment())return 0;
-  if(p.getAttachment()!==a)throw Error('Unregistered attachment switch '+slot.data.name);
+  if(p.getAttachment()!==a){
+    if((l.id==='smile'||l.id==='mouth')&&['character_mouth_smile','character_mouth'].includes(p.getAttachment().name))return 0;
+    throw Error('Unregistered attachment switch '+slot.data.name+' '+p.getAttachment().name);
+  }
   world(s,l);
-  const [x,y]=texturePoint(l,l.center);
+  const point=texturePoint(l,l.center);
+  if(!point)throw Error('Missing registration center '+l.src+' on '+slot.data.name);
+  const [x,y]=point;
   let tx=ox+sign*x*(1-k),ty=oy+y*(1-k);
   if(l.offset){
     const q=l.offset,m=slot.bone.appliedPose;

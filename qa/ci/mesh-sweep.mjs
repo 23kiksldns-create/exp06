@@ -13,6 +13,7 @@ const read=f=>readFileSync(join(root,f));
 const {bind,projectLayer,texturePoint,MAX_PHYSICAL_HEIGHT}=await import(pathToFileURL(join(root,'lib/presentation/spine-mesh.js')));
 const {rasterMinimum}=await import(pathToFileURL(join(root,'lib/presentation/density.mjs')));
 const {heroineRig:rig}=JSON.parse(read('game-config.json')).skin.assets;
+const quad=[0,1,2,2,3,0];
 const atlas=new S.TextureAtlas(read('lib/spine/rig/sd_master.atlas').toString());
 const data=new S.SkeletonBinary(new S.AtlasAttachmentLoader(atlas)).readSkeletonData(read('lib/spine/rig/character.skel'));
 const {reactToWin,reactToIdle,flushReaction}=await import(pathToFileURL(join(root,'lib/presentation/character-track.js')));
@@ -33,7 +34,7 @@ function relativeMotion(layers,t,schedule,fps,speed,origin){
     const ref=texturePoint(torso,[torso.probe[0]+offset[0]/790,torso.probe[1]+offset[1]/1098]);
     const a=ref[0]-base[0],b=ref[1]-base[1],norm=Math.hypot(a,b);
     for(const l of parts){
-      if(!l.slot.appliedPose.color.a)continue;
+      if(!l.slot.appliedPose.color.a||l.slot.appliedPose.getAttachment()!==l.a)continue;
       const p=texturePoint(l,l.probe);
       if(!p||!(norm>0))throw Error('Missing motion sample '+l.src);
       const x=p[0]-base[0],y=p[1]-base[1];
@@ -126,17 +127,21 @@ for(const [schedule,clips] of Object.entries(schedules))for(const fps of [30,60]
     return sk.bones.map(b=>[b.appliedPose.worldX,b.appliedPose.worldY]);
   };
   const layers=[...bind(sk,rig.heroine),...bind(sk,rig.heroineBonus)];
-  const native=[...new Map(layers.map(l=>[l.a,l])).values()].map(({slot,a,xy})=>{
+  const native=[...new Map(layers.map(l=>[l.a,l])).values()].map(({slot,a,xy,region})=>{
     const ref=xy.slice();
-    const key=slot.data.name;
-    const peak=heat[key]??={xy:Array.from(ref),indices:Array.from(a.triangles),max:[]};
-    return {slot,a,xy,ref,peak};
+    const key=slot.data.name+(a.name==='character_mouth_smile'?'/smile':'');
+    const peak=heat[key]??={xy:Array.from(ref),indices:Array.from(region?quad:a.triangles),max:[]};
+    return {slot,a,xy,ref,peak,region};
   });
-  const inspect=()=>layers.map(({id,a,slot,src,indices})=>{
-    if(a!==slot.appliedPose.getAttachment())throw Error('replaced '+id);
+  const inspect=()=>layers.map(({id,a,slot,src,indices,region})=>{
+    if(a!==sk.getAttachment(slot.data.index,id==='smile'?'character_mouth_smile':slot.data.attachmentName)&&a!==slot.appliedPose.getAttachment())throw Error('replaced '+id);
     return {src,id,slot:slot.data.name,attachment:a.name,bone:slot.bone.data.name,
-      weights:hash([a.bones,a.vertices]),topology:hash(a.triangles),originalUV:hash(a.regionUVs),
-      nativeTriangles:a.triangles.length/3,drawn:indices.length/3};
+      kind:region?'Region':'Mesh',
+      weights:region?null:hash([a.bones,a.vertices]),
+      offsets:region?hash(a.getOffsets(slot.appliedPose)):null,
+      topology:hash(region?quad:a.triangles),
+      originalUV:hash(region?a.sequence.getUVs(a.sequence.resolveIndex(slot.appliedPose)):a.regionUVs),
+      nativeTriangles:region?2:a.triangles.length/3,drawn:indices.length/3};
   });
   if(!result.coverage){
     result.coverage=coverage(layers,root,contours);
@@ -146,6 +151,7 @@ for(const [schedule,clips] of Object.entries(schedules))for(const fps of [30,60]
   const original=inspect();
   result.bindings=original;
   const origin={};
+  let previousMouth;
   let index=1;
   for(let n=0;n<=(clips.at(-1)[0]+1.5)*fps/speed;n++){
     const t=n*speed/fps;
@@ -179,11 +185,20 @@ for(const [schedule,clips] of Object.entries(schedules))for(const fps of [30,60]
       if(requested||from!==to)result.changes.push({schedule,fps,speed,t,requested,from,to,peak,visible,automatic:!!automatic,delay:reaction.delay,pending:!!reaction.pending});
     }
     step(n?speed/fps:0);
+    const mouths=layers.filter(l=>l.slot.data.name==='character_mouth'&&l.a===l.slot.appliedPose.getAttachment());
+    if(mouths.length!==2||mouths[0].id!==mouths[1].id)throw Error('Expected one mouth per actor');
+    const activeMouth=mouths[0].id;
+    if(activeMouth!==previousMouth){
+      (result.mouthSwitches??=[]).push({schedule,fps,speed,t,from:previousMouth,to:activeMouth,clip:st.tracks[0].animation.name});
+      previousMouth=activeMouth;
+    }
     if(fps===60&&speed===1){
-      for(const {a,slot,xy,ref,peak} of native){
-        a.computeWorldVertices(sk,slot,0,xy.length,xy,0,2);
-        for(let i=0;i<a.triangles.length;i+=3){
-          const tri=a.triangles.subarray?a.triangles.subarray(i,i+3):a.triangles.slice(i,i+3);
+      for(const {a,slot,xy,ref,peak,region} of native){
+        if(a!==slot.appliedPose.getAttachment())continue;
+        if(region)a.computeWorldVertices(slot,a.getOffsets(slot.appliedPose),xy,0,2);
+        else a.computeWorldVertices(sk,slot,0,xy.length,xy,0,2);
+        for(let i=0;i<peak.indices.length;i+=3){
+          const tri=peak.indices.slice(i,i+3);
           const d=rasterMinimum({xy,uv:ref,indices:tri,width:1,height:1,dpr:1});
           peak.max[i/3]=Math.max(peak.max[i/3]||0,d.peak);
         }
@@ -207,8 +222,9 @@ for(const [schedule,clips] of Object.entries(schedules))for(const fps of [30,60]
 result.pass&&=['idle','win'].every(to=>result.changes.some(c=>c.to===to&&c.from!==to));
 result.allBonePass=result.maxJump<=1;
 result.maxDelay=Math.max(...result.changes.map(c=>c.delay||0));
-result.pass&&=Object.keys(result.motion).length===40&&Object.values(result.motion).every(m=>m.motion>0);
-result.pass&&=Object.keys(result.worst).length===40&&result.repeats>0&&result.maxJump<=1;
+result.pass&&=['idle','win'].every(clip=>['mouth','smile'].every(to=>result.mouthSwitches.some(m=>m.from&&m.clip===clip&&m.to===to)));
+result.pass&&=Object.keys(result.motion).length===42&&Object.values(result.motion).every(m=>m.motion>0);
+result.pass&&=Object.keys(result.worst).length===42&&result.repeats>0&&result.maxJump<=1;
 writeFileSync(join(process.argv[2],'strain.json'),JSON.stringify(heat));
 writeFileSync(join(process.argv[2],'sweep.json'),JSON.stringify(result,null,2));
 console.log('Boundary',result.maxVisible,result.maxContour,result.maxDelay,result.jump,result.unresolved);

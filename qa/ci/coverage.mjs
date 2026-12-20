@@ -34,7 +34,7 @@ export function coverage(layers,root,contours){
     for(let i=0;i<mask.length;i++)if(mask[i]){
       painted++;
       if(!inside[i]){lost++;first??=[i%w,Math.floor(i/w)];}
-      else if(!id.startsWith('blink'))merged[i]=1;
+      else if(id!=='smile'&&!id.startsWith('blink'))merged[i]=1;
     }
     contours.set(src,{visible:[...visible],outline,mask});
     parts.push({src,painted,lost,first,vertices:visible.size,outline:outline.length});

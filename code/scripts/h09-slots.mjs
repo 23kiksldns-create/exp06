@@ -58,7 +58,7 @@ export async function cutH09(page,dir){
    }
    return canvas.toDataURL().split(',')[1];
   },{form,crop,back});
-  const name='heroine_'+form+(back?'_rig_face_blinkBack.png':'_rig_face_blink.png');
+  const name='heroine_'+form+(back?'_rig_face_blink_back.png':'_rig_face_blink.png');
   const png=Buffer.from(lids,'base64');
   writeFileSync(dir+'/'+name,png);
   const point=cuts[form].features[Number(back)];
@@ -143,7 +143,7 @@ export async function cutH09(page,dir){
    return result;
   },{idle:read(art.idle),cut:cuts[form],hair:read(originals.hair),wings:[read(originals.wingL),read(originals.wingR)]});
   art.layers=Object.entries(parts).map(([id,{box,count,png,probe}])=>{
-   const name='heroine_'+form+'_rig_'+({wingL:'wing_l',wingR:'wing_r',body:'torso'}[id]||id)+'.png';
+   const name='heroine_'+form+'_rig_'+({wingL:'wing_l',wingR:'wing_r',body:'torso'}[id]||id.replace(/[A-Z]/g,c=>'_'+c.toLowerCase()))+'.png';
    const raw=Buffer.from(png,'base64');writeFileSync(dir+'/'+name,raw);
    return {id,box,probe,source:art.idle.source,pivot:originals[id]?.pivot||[box[0]+box[2]/2,box[1]+box[3]/2],
     src:'assets/art/'+name,master:art.idle.sha256,sha256:createHash('sha256').update(raw).digest('hex'),count};
