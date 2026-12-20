@@ -10,10 +10,11 @@ async function load(){
     if(!r.ok)throw Error('Missing Spine asset '+f);
     return r;
   };
-  const atlas=new S.TextureAtlas(await (await get('sd_master.atlas')).text());
+  const atlasReady=get('sd_master.atlas').then(r=>r.text()).then(text=>new S.TextureAtlas(text));
   const data={};
   await Promise.all(names.map(async n=>{
     const bytes=new Uint8Array(await (await get(n+'.skel')).arrayBuffer());
+    const atlas=await atlasReady;
     data[n]=new S.SkeletonBinary(new S.AtlasAttachmentLoader(atlas)).readSkeletonData(bytes);
     if(data[n].version!=='4.3.23')throw Error('Unexpected skeleton '+n);
   }));
@@ -60,8 +61,8 @@ const symbolSlots=[7,13,19,25,36,45,62,83,100];
 export class SpineScene {
   constructor(wrap,assets,clock){
     this.clock=clock;this.pose='idle';this.wrap=wrap;this.form='angel';
-    this.canvas=document.createElement('canvas');wrap.replaceChildren(this.canvas);
-    this.stage=new Stage(this.canvas);this.active=false;this.t=0;
+    this.canvas=document.createElement('canvas');this.canvas.width=this.canvas.height=0;this.canvas.id='spineHero';wrap.replaceChildren(this.canvas);
+    this.active=false;this.t=0;
     this.samples={};this.events=[];this.cells=new Map();this.fx=[];
     this.ready=shared.then(async data=>{
       this.data=data;
@@ -149,7 +150,7 @@ export class SpineScene {
   }
   cleanEffects(){for(const el of this.fx)el.hidden=true;}
   info(){
-    return {type:'Spine',renderer:this.stage.gl?'webgl2':'canvas2d',pose:this.pose,form:this.form,t:this.t,
+    return {type:'Spine',renderer:this.stage?.gl?'webgl2':'canvas2d',pose:this.pose,form:this.form,t:this.t,
       tracks:Object.fromEntries(Object.entries(this.views||{}).map(([k,v])=>[k,v.state.tracks.map(e=>e&&[e.animation.name,e.trackTime])])),
       samples:this.samples,events:this.events};
   }
@@ -173,8 +174,9 @@ export class SpineScene {
     this.t+=dt;
     this.controls.setSpeed({skip:this.clock.skip,turbo:this.clock.speed>1});
     this.controls.advanceClock(dt);c.step(dt,this.controls);
+    if(!this.stage)this.stage=new Stage(this.canvas);
     this.stage.clear(Math.ceil(this.w),Math.ceil(this.h));
-    const height=Math.min(this.h*.89,this.w*1.25,1660/devicePixelRatio);
+    const height=Math.min(this.h*.93,this.w*1.25,1460/devicePixelRatio);
     const report=globalThis.__spineMeasure;
     this.stage.draw(c.skeleton,c[this.form],images,this.w/2,this.h/2,height,report);
     b.step(dt);r.step(dt);
@@ -271,7 +273,7 @@ export class SpineScene {
 }
 export const SPLASH_EXIT_CUES_S=[2.4,5,7.6,10];
 export class SplashScene{
-  constructor(canvas){this.canvas=canvas;this.stage=new Stage(canvas);this.t=0;}
+  constructor(canvas){this.canvas=canvas;this.t=0;}
   setSkin(skin){
     this.ready=shared.then(async data=>{
       const c=actor(data,skin.assets);
@@ -279,7 +281,7 @@ export class SplashScene{
       d.state.data.setMix('idle','win',.1);d.state.data.setMix('win','idle',.1);
       const r=view(data.reelhouse);r.play('1_splash_intro',false,1);r.state.addAnimation(1,'1_idle',true,0);
       await Promise.all([prepare(c.angel),prepare(d.devil)]);
-      this.actors={c,d,r};this.switchPoses('idle','win');this.stepAndDraw(0);
+      this.stage=new Stage(this.canvas);this.actors={c,d,r};this.switchPoses('idle','win');this.stepAndDraw(0);
     });
   }
   switchPoses(a,b){
@@ -308,7 +310,7 @@ export class SplashScene{
     this.t+=Math.max(0,dt);
     c.step(dt);d.step(dt);r.step(dt);
     const w=innerWidth,h=innerHeight,mobile=h>w;
-    const size=Math.min(h*.78,w*.63,1660/devicePixelRatio);
+    const size=Math.min(h*.78,w*.63,1460/devicePixelRatio);
     const spread=mobile?.235:.225;
     this.stage.clear(w,h);
     for(const [v,key,side] of [[c,'angel',-1],[d,'devil',1]]){

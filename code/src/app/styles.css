@@ -779,9 +779,14 @@ table.pt th{font-family:var(--font-caps);font-weight:700;font-size:10.5px;text-t
 @media (orientation:portrait){#splash .sp-title{width:82vw;top:6%;font-size:9vw}}
 #app .spine-fx{position:absolute;display:block;translate:-50% -50%;pointer-events:none}
 #app .spine-fx[hidden]{display:none}
-#app .spine-fx.ray{background:linear-gradient(90deg,transparent,#ffdf94aa,#fffddb,transparent);filter:drop-shadow(0 0 5px #f57fa7);z-index:6}
+#app .spine-fx.ray{background:linear-gradient(90deg,transparent,#ffdf94aa,#fffddb,transparent);filter:drop-shadow(0 0 5px #d9799f);z-index:6}
 #app .spine-fx.plume{background:radial-gradient(closest-side,#fff2dd 32%,#ffb9cecc 69%,transparent)}
 #app .spine-fx.quill{border-radius:100% 0;background:linear-gradient(40deg,#fbd7ea,#fffcdb 49%,#ffbe87 50%,#fff5ed 54%);rotate:-28deg}
 #app .spine-fx.flare{background:radial-gradient(closest-side,#fff6cd,#ffc58655,transparent);z-index:-1}
 #app #wipe :is(.wl,.wr,.p){display:none}
 #app #overlay :is(.bw-crest,.intro-plaque){animation:none}
+
+#app .bg-par{animation:none}
+#heroWrap canvas{display:block}
+#app.portrait #heroWrap{background:none}
+#app.portrait #heroWrap::after{opacity:.35}

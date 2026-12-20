@@ -158,7 +158,7 @@ jobs:
           cp -R patch/code patch/qa .
           mkdir -p .base
           gh release download "$BASE_SNAPSHOT" --repo "$GITHUB_REPOSITORY" --pattern '*.tar.zst' --dir .base
-          tar --zstd -xf .base/*.tar.zst artifacts/math/fast-mobile-premium
+          tar --zstd -xf .base/*.tar.zst artifacts/math/fast-mobile-premium assets/owner-final/heroine-h09
 
       - name: Setup Node 22
         uses: actions/setup-node@v4
@@ -330,7 +330,7 @@ jobs:
           cp -R patch/code patch/qa .
           mkdir -p .base
           gh release download "$BASE_SNAPSHOT" --repo "$GITHUB_REPOSITORY" --pattern '*.tar.zst' --dir .base
-          tar --zstd -xf .base/*.tar.zst artifacts/math/fast-mobile-premium
+          tar --zstd -xf .base/*.tar.zst artifacts/math/fast-mobile-premium assets/owner-final/heroine-h09
 
       - name: Download parallel task artifacts
         uses: actions/download-artifact@v4

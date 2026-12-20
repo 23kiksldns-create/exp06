@@ -363,6 +363,7 @@ function layout() {
   rs.setProperty('--lab', R.lab + 'px'); rs.setProperty('--mh', Math.round(R.modes.h) + 'px');
   rs.setProperty('--th', Math.round(R.titleFont || R.title.h) + 'px'); rs.setProperty('--cw', R.cell + 'px');
   rs.setProperty('--g', R.g + 'px'); rs.setProperty('--ring', R.ring + 'px'); // 1.7 grid unit + the Spin halo ring footprint
+  if (!$('frameArt').hasAttribute('src')) $('frameArt').src=G.skin.assets.frame;
   px($('frameArt'), R.frame); if ($('frameSheen')) px($('frameSheen'), R.frame); px($('boardBack'), { x: R.inner.x - 2, y: R.inner.y - 2, w: R.inner.w + 4, h: R.inner.h + 4 });
   px($('boardStage'), R.board); px($('vaults'), R.vaults); px($('heroWrap'), R.hero);
   for (const id of ['topbar', 'ctrlL', 'ctrl', 'info']) px($(id), R.full);
@@ -448,7 +449,7 @@ function applySkin(skin) {
   const p = skin.palette, r = document.documentElement.style;
   r.setProperty('--panel', p.panel); r.setProperty('--edge', p.panelEdge); r.setProperty('--text', p.text); r.setProperty('--muted', p.muted); r.setProperty('--accent', p.accent); r.setProperty('--danger', p.danger);
   const a = skin.assets;
-  $('frameArt').src = a.frame;
+  if (G.layout) $('frameArt').src = a.frame;
   $('btnModes').style.setProperty('--chest', `url("${a.chestClosed}")`);
   $('app').style.setProperty('--chest-open', `url("${a.chestOpen}")`); // bonus intro chest row
   $('app').style.setProperty('--win-emblem', `url("${a.symbols.HALO}")`); // own painted halo, not donor art
@@ -509,8 +510,9 @@ function closeSplash(instant = false) {
   splashDone = true;
   clearTimeout(splashAutoTimer);
   $('app')?.classList.remove('booting');
+  bgFx.start();
   const sp = $('splash');
-  if (splashScene) splashScene.stop();
+  if (splashScene) { splashScene.stop(); hero.stepAndRender(0); }
   const cleanup = () => {
     if (splashScene) { splashScene.dispose(); splashScene = null; }
     const cv = $('splashCanvas');
@@ -519,7 +521,8 @@ function closeSplash(instant = false) {
   };
   if (instant) cleanup(); else setTimeout(cleanup, 420);
 }
-function finishSplash({ instant = false } = {}) {
+async function finishSplash({ instant = false } = {}) {
+  if(splashScene) await splashScene.waitReady();
   const holdMode = new URLSearchParams(location.search).get('splash') === '1';
   const skipSplash = new URLSearchParams(location.search).get('nosplash') === '1';
   const playBtn = $('splashPlay');
@@ -595,7 +598,7 @@ async function readyFontsAndBase() {
   await Promise.all(domImgs);
   if (hero && hero.warmTextures) {
     await hero.warmTextures('angel', { coreOnly: true, timeoutMs: 2500 });
-    hero.stepAndRender?.(0);
+    if (!splashScene) hero.stepAndRender?.(0);
   }
 }
 // Secondary art (win emblems, devil continuous rig, bonus scene) loads staggered after first paint or on first bonus.
@@ -1139,7 +1142,7 @@ async function boot() {
   bgFx = new AmbientFx($('bgFx'), clock);
   bindControls();
   setReduced(prefs.reduced ?? matchMedia('(prefers-reduced-motion: reduce)').matches);
-  bgFx.start();
+  bgFx.stop();
   scheduleIdle();
   if (prefs.volume != null) audio.volume = prefs.volume;
   if (prefs.musicVolume != null) audio.setMusicVolume(prefs.musicVolume);
@@ -1149,9 +1152,9 @@ async function boot() {
   try {
     G.cfg = await (await fetch('./game-config.json')).json();
     applySkin(G.cfg.skin);
+    layout();
     await hero.ready;
   } catch (e) { console.error(e); hud.toast('Asset load failed'); return; }
-  layout();
   const readyAssets = readyFontsAndBase();
   readyAssets.then(() => setTimeout(() => loadBonusArt(), 150));
   board.showBoardInstant(G.cfg.idleBoard);

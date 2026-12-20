@@ -19,7 +19,7 @@ export function panorama(night,phone){
     fill('haze',night?['#e29da9','#805886','#413160']:['#ffffff','#fff6da','#ffc9dd'],true);
   const ink=night?'#231732':'#9d7493',rim=night?'#e79c76':'#fff9d8';
   const loop=(n,f)=>Array.from({length:n},(_,i)=>f(i)).join('');
-  const cloud='M-275 86Q-266 19 -206 42Q-195 -22 -121 -10C-99 -90 19 -108 57 -53Q142 -94 157 -22Q219 -40 231 17Q266 13 287 79L287 160H-275Z';
+  const cloud='M-275 86Q-266 19 -206 42Q-195 -22 -121 -10C-99 -90 19 -108 57 -53Q142 -94 157 -22Q219 -40 231 17Q266 13 287 79Q274 123 180 119Q127 164 61 131Q-30 184 -100 127Q-160 145 -185 109Q-267 124 -275 86Z';
   defs+='<g id="bank">'+arc(cloud,'url(#cloud)',ink,1.3)+
     arc('M-246 58Q-215 41 -196 53Q-185 -6 -115 2Q-52 -108 54 -38Q108 -68 136 -39Q114 -83 57 -53C19 -108 -99 -90 -121 -10Q-195 -22 -206 42Z',rim)+
     arc('M-181 66Q-144 27 -110 39Q-26 -45 39 22Q99 2 110 44Q176 8 226 66Q142 37 108 70Q70 21 29 42Q-31 -22 -103 58Z',night?'#ffbfac33':'#ffffff77')+'</g>';
@@ -37,7 +37,7 @@ export function panorama(night,phone){
   const stars=loop(night?470:98,()=>{
     const k=rand();return group(Math.floor(rand()*width),Math.floor(rand()*height*.9),(.05+k*k*k*.76).toFixed(2),arc('M-1 -1L0 -11L1 -1L7 0L1 1L0 11L-1 1L-7 0Z','#fffbe1'),(.35+rand()*.65).toFixed(2));
   });
-  const scene='<rect width="100%" height="100%" fill="url(#sky)"/><ellipse cx="'+width*.48+'" cy="'+height*.51+'" rx="'+width*.6+'" ry="'+height*.54+'" fill="url(#haze)" opacity=".34"/>'+stars;
+  const scene='<rect width="100%" height="100%" fill="url(#sky)"/><ellipse cx="'+width*.48+'" cy="'+height*.51+'" rx="'+width*.88+'" ry="'+height*.81+'" fill="url(#haze)" opacity=".34"/>'+stars;
   const crescent=group(width*.72,154,phone?.75:1,arc('M33 -87A92 92 0 1 0 79 48A78 78 0 0 1 33 -87','#fff4c2'));
   const temple=(x,y,k)=>group(x,y,k,use('tower',-110,96,.68)+use('tower',97,62,.76)+use('tower',0,0)+
     (night?use('clock',0,39,.84):'')+use('bank',0,259,1.04));

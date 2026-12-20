@@ -55,8 +55,16 @@ async function main() {
       page.on('pageerror',e=>{raw.errors.push(String(e));console.log(e.stack);});
       page.on('console',m=>{if(m.type()==='error')raw.errors.push(m.text());});
       page.on('request',r=>{if(/\.(mp4|webm|mov)\b/.test(r.url()))raw.errors.push(r.url());});
-      await page.addInitScript(()=>{
-        window.trace=[];window.metrics={};window.pixels={};
+      await page.addInitScript(sizes=>{
+        window.sizes=sizes;
+        window.trace=[];window.metrics={};window.pixels={};window.unknown={};window.pendingCanvas={};
+        const inspectSource=(f,el,b,fit)=>{
+          const src=window.sizes[f];
+          if(!src){unknown[f]=el.id||el.className||el.tagName;return;}
+          const [w,h]=src,sx=w/b.width,sy=h/b.height;
+          const den=fit==='contain'?Math.max(sx,sy):fit.includes('84%')?sx/.84:Math.min(sx,sy);
+          record(f,den/devicePixelRatio);
+        };
         const record=(key,n,t)=>{
           const a=window.metrics[key]??={min:Infinity,count:0};
           a.count++;if(n<a.min){a.min=n;a.at=performance.now();a.triangle=t;}
@@ -68,43 +76,51 @@ async function main() {
         function frame(time){
           requestAnimationFrame(frame);
           const app=document.querySelector('#app');if(!app)return;
+          const play=document.getElementById('splashPlay');
+          if(play&&!play.hidden&&!play.disabled&&!window.playReady){
+            const r=play.getBoundingClientRect();
+            if(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.closest('#splashPlay'))window.playReady=performance.now();
+          }
           const hero=window.__exp06?.hero();
           const phase=[app.className,document.querySelector('#overlay>div')?.className,hero?.pose].join('|');
           trace.push({time,phase,tracks:hero?.tracks,points:{...pixels}});
-          for(const el of document.querySelectorAll('img,canvas,.symbol-attachment,.vimg,.bw-crest,.intro-plaque,#title,#splashTitle,#btnModes .chest,.ich i')){
+          for(const el of document.querySelectorAll('img,canvas,.symbol-attachment,.vimg,.bw-crest,.intro-plaque,#title,#splash,#splashTitle,#btnModes *,#modal *,#overlay *')){
             const style=getComputedStyle(el),b=el.getBoundingClientRect();
             if(!b.width||!b.height||style.visibility==='hidden'||style.opacity==='0')continue;
             const key=el.id||el.className;
             if(el.tagName==='CANVAS'){
-              if(el.width&&el.height)record(key,Math.min(el.width/b.width,el.height/b.height)/devicePixelRatio);
+              if(!el.width||!el.height){pendingCanvas[key]=(pendingCanvas[key]||0)+1;continue;}
+              record(key,Math.min(el.width/b.width,el.height/b.height)/devicePixelRatio);
               continue;
             }
-            const im=el.tagName==='IMG'?el:null;
-            const url=im?.currentSrc||style.backgroundImage.match(/url\("([^"]+)"\)/)?.[1];
-            if(!url)continue;
-            const f=url.split('/').pop(),src=window.sizes?.[f];
-            if(!src)continue;
-            const [w,h]=src,fit=im?style.objectFit:style.backgroundSize;
-            const sx=w/b.width,sy=h/b.height;
-            const den=fit==='contain'?Math.max(sx,sy):fit.includes('84%')?sx/.84:Math.min(sx,sy);
-            record(f,den/devicePixelRatio);
+            const im=el.tagName==='IMG';
+            const urls=im?[el.currentSrc||el.src]:[...style.backgroundImage.matchAll(/url\(["']?([^"')]+)["']?\)/g)].map(m=>m[1]);
+            for(const url of urls)if(url)inspectSource(url.split('/').pop(),el,b,im?style.objectFit:style.backgroundSize);
           }
         }
         requestAnimationFrame(frame);
-      });
+      },JSON.parse((await import('node:fs')).readFileSync('build/sizes.json')));
       const sid='motion-'+id+'-'+Date.now();
       const url=baseUrl+'/index.html?sessionID='+sid+'&rgs_url='+encodeURIComponent(baseUrl)+'&lang=en&currency=USD';
       const shot=async label=>page.screenshot({path:join(out,id+'-'+label+'.jpg'),quality:90,scale:'css'});
       const start=Date.now();
-      await page.goto(url+(ENGINE==='webkit'?'&nosplash=1':'&splash=1'));
-      await page.evaluate(s=>window.sizes=s,JSON.parse((await import('node:fs')).readFileSync('build/sizes.json')));
-      if(ENGINE!=='webkit'){
-        await page.waitForFunction(()=>window.__exp06?.splash().ready);
-        await page.waitForTimeout(600);await shot('intro');
-        await page.click('#splashPlay');
-      }
-      await page.waitForFunction(()=>window.__exp06?.state&&!document.querySelector('#app').classList.contains('booting'));
-      result.readyMs=await page.evaluate(()=>performance.now());
+      await page.goto(url,{waitUntil:'domcontentloaded'});
+      await page.waitForFunction(()=>window.playReady&&window.__exp06?.splash().ready,null,{timeout:25000});
+      result.playReady=await page.evaluate(()=>window.playReady);
+      await shot('intro');
+      await page.evaluate(()=>{
+        const btn=document.getElementById('splashPlay');
+        if(!btn||btn.hidden||btn.disabled||!document.querySelector('#app.booting'))throw Error('play expired before input');
+        window.playClick=performance.now();btn.click();
+      });
+      await page.waitForFunction(()=>{
+        const btn=document.querySelector('#btnSpin'),r=btn.getBoundingClientRect();
+        return !document.querySelector('#app.booting')&&!btn.disabled&&window.__exp06.state.life==='IDLE'&&document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.closest('#btnSpin');
+      },null,{timeout:15000});
+      result.menuMs=await page.evaluate(()=>performance.now());
+      result.waitForInput=await page.evaluate(()=>window.playClick-window.playReady);
+      result.readyMs=result.menuMs-result.waitForInput;
+      result.bytes=await page.evaluate(()=>performance.getEntriesByType('resource').reduce((n,r)=>n+r.transferSize,0));
       await page.waitForTimeout(500);await shot('base');
       await page.click('#btnModes');
       await page.click('.mode[data-m="HALO_AWAKENING"]');
@@ -116,14 +132,15 @@ async function main() {
       await page.waitForFunction(()=>!document.querySelector('#app').classList.contains('wiping'),null,{timeout:45000});
       await shot('bonus');
       await page.waitForTimeout(Math.max(1800, args.film?21500-(Date.now()-start):0));
-      Object.assign(result,await page.evaluate(()=>({metrics,events:window.__exp06.hero().events,trace})));
+      Object.assign(result,await page.evaluate(()=>({metrics,unknown,pendingCanvas,events:window.__exp06.hero().events,trace})));
       writeFileSync(join(out,id+'-tracks.json'),JSON.stringify(result.trace));
       result.frames=result.trace.length;
       result.forms=['angel','devil'].map(f=>Object.keys(result.metrics).filter(x=>x.includes('_'+f+'_rig_')));
       result.moving=['angel','devil'].map((f,i)=>result.forms[i].filter(x=>new Set(result.trace.map(s=>s.points[x]?.join(',')).filter(Boolean)).size>1));
       delete result.trace;
       result.min=Math.min(...Object.values(result.metrics).map(m=>m.min));
-      result.pass=result.moving.every(x=>x.length>=7)&&result.min>=1&&(ENGINE!=='webkit'||result.readyMs<=4000);
+      result.pass=result.moving.every(x=>x.length>=7)&&result.min>=1&&!Object.keys(result.unknown).length&&result.readyMs<=(ENGINE==='webkit'?4000:3000)&&result.bytes<=15000000;
+      console.log('Minimums',JSON.stringify(Object.fromEntries(Object.entries(result.metrics).filter(([,v])=>v.min<1.01).map(([k,v])=>[k,v.min]))),'unknown',result.unknown,'bytes',result.bytes);
       console.log(id,result.readyMs,result.min,result.moving.map(x=>x.length));
       const video=page.video();await ctx.close();
       if(video){

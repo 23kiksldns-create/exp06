@@ -9,7 +9,6 @@ function weights(id,x,y,rig) {
   const B='body4',H='body21',P='body2';
   const neck=clamp((.24-y)/.08),hip=clamp((y-.23)/.10);
   const base=[[B,1-hip-neck],[H,neck],[P,hip]];
-  const add=(name,t)=>[...base.map(([n,w])=>[n,w*(1-t)]),[name,t]];
   if(id==='legs')return split(P,'f_leg2',clamp((y-.42)/.42)*.28);
   if(id==='wingL'||id==='wingR'){
     const left=id==='wingL',root=rig.skeleton['wingRoot'+(left?'L':'R')];
@@ -17,7 +16,9 @@ function weights(id,x,y,rig) {
   }
   if(id==='hair')return split(H,'b_hair_15',.44*clamp((y-.10)/.30));
   if(id==='armNear')return split(B,'body8',.22*clamp(Math.hypot(x-rig.skeleton.shoulderNear[0],y-.215)/.16));
-  if(id==='arm')return add('f_forearm2',.52*clamp((y-.24)/.20));
+  // The long sleeve overlaps the hip but is sewn to the shoulder. It
+  // must never inherit the pelvis or neck weights from the corset.
+  if(id==='arm')return split(B,'f_forearm2',.08+.16*clamp((y-.20)/.32));
   return base;
 }
 export function bind(s,rig){

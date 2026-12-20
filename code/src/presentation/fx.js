@@ -250,7 +250,7 @@ export class AmbientFx {
         v: ((i * 41 + 7) % 100) / 100,
         vx: (feather ? 0.008 : 0.005) * (i % 2 ? 1 : -0.8),
         vy: feather ? 0.011 : -(0.007 + (i % 4) * 0.002),
-        size: (feather ? 7 + (i % 3) * 2.5 : 1.6 + (i % 3) * 0.9) * 0.35,
+        size: (feather ? 7 + (i % 3) * 2.5 : 1.6 + (i % 3) * 0.9),
         phase: i * 1.1,
         feather,
         spark: i % 5 === 0
@@ -275,7 +275,7 @@ export class AmbientFx {
   }
   resize(w, h) {
     if (!this.cv) return;
-    this.w = Math.max(1, Math.round(w * 0.35)); this.h = Math.max(1, Math.round(h * 0.35));
+    this.w = Math.max(1, w); this.h = Math.max(1, h);
     const dpr = globalThis.devicePixelRatio || 1;
     this.cv.width = Math.ceil(w*dpr); this.cv.height = Math.ceil(h*dpr);
     this.ctx.setTransform(this.cv.width/this.w,0,0,this.cv.height/this.h,0,0);

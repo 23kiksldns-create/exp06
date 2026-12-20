@@ -39,6 +39,15 @@ case "$TASK" in
     if [ "$TASK" = spine_webkit ]; then opt=(--engine webkit); fi
     if [ "$TASK" = spine_film ]; then opt=(--film true); fi
     run_step live node qa/ci/spine-live.mjs --dist build/spine-restored --out "$OUT_DIR/live.json" "${opt[@]}"
+    if [ -f "$OUT_DIR/live.json" ]; then
+      python3 - "$OUT_DIR/live.json" <<'PYLOG'
+import json,sys
+x=json.load(open(sys.argv[1]))
+for r in x['results']:
+ print('TTI',r['id'],r.get('playReady'),r.get('waitForInput'),r.get('readyMs'),r.get('frames'),r.get('filmSeconds'),r.get('unknown'))
+print('errors',x['errors'][:3])
+PYLOG
+    fi
     ;;
   spine_probe)
     run_step spine_contract node qa/ci/spine-proof.mjs "$OUT_DIR"
