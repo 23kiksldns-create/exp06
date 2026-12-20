@@ -1,12 +1,16 @@
 {
   "schema": "exp06.ci-plans.v1",
   "plans": {
+    "spine_zip":{"tasks":["spine_zip"]},
     "spine_focus":{"tasks":["spine_motion","spine_webkit"]},
     "spine_records":{"tasks":["smoke","sync_desktop","sync_mobile"]},
     "spine_detail":{"tasks":["spine_motion"]},
     "spine_capture":{"tasks":["spine_motion","smoke","spine_webkit","sync_mobile","sync_desktop"]},
     "spine_sync":{"tasks":["sync_desktop","sync_mobile"]},
     "spine_geometry":{"tasks":["spine_motion","smoke","spine_webkit","spine_package","spine_platform"]},
+    "spine_boundaries":{"tasks":["series30","series60","spine_compact"]},
+    "spine_cost":{"tasks":["smoke","spine_webkit","spine_budget","spine_motion","spine_package"]},
+    "spine_full_after_cost":{"tasks":["spine_clean","monkey_cr","monkey_wk","series30","series60","spine_compact","spine_money","spine_platform","sync_desktop","sync_mobile","campaign_cr_1a","campaign_cr_1b","campaign_cr_2a","campaign_cr_2b","campaign_wk_1a","campaign_wk_1b","campaign_wk_2a","campaign_wk_2b"]},
     "spine_full": {
       "description":"Spine candidate, both engines, all eight modes, monkey, package, platform, two consecutive passes",
       "tasks":["spine_clean","monkey_cr","monkey_wk","series30","series60","spine_money","spine_package","spine_platform","campaign_cr_1a","campaign_cr_1b","campaign_cr_2a","campaign_cr_2b","campaign_wk_1a","campaign_wk_1b","campaign_wk_2a","campaign_wk_2b"]

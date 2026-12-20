@@ -26,7 +26,7 @@ import { spawn, execSync, execFileSync } from 'node:child_process';
 import { createServer } from 'node:net';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { resolve, join, dirname, extname } from 'node:path';
+import { resolve, join, dirname, extname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import os from 'node:os';
 
@@ -348,7 +348,7 @@ with zipfile.ZipFile(sys.argv[1], 'r') as z:
       commit: gitCommit(),
       tool: 'qa/no-video-audit.mjs (unpacked frontend.zip magic+ffprobe+code scan + live network/DOM + ANIMATION-MATRIX spline cross-check)',
       os: `${os.platform()} ${os.release()} (${os.arch()})`,
-      packagePath: 'DELIVERY/FINAL/frontend.zip',
+      packagePath: relative(ROOT,ZIP_PATH),
       packageBytes: zipBytes.length,
       packageSha256,
       filesInspected: files.length,

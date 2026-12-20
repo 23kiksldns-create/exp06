@@ -2,7 +2,7 @@
 /**
  * EXP06 v3 §9 Real Mac GPU & Safari Verification (qa/gpu/mac-check.mjs -> qa/gpu/MAC-REPORT.json)
  * Self-contained! Zero dependencies outside Node 22 built-ins + playwright-core (channel:'chrome')
- * and macOS safaridriver (or Playwright WebKit fallback if safaridriver requires GUI permission).
+ * and macOS safaridriver (diagnostic WebKit only with --dryRun).
  * Works from a sparse copy containing ONLY DELIVERY/FINAL/ and qa/gpu/!
  *
  * Measures across 1920x1080, 2560x1440 (@2), and 400x225 on spin, cascade, Big Win, Bonus transition,
@@ -13,9 +13,10 @@
  * Honestly records exact WebGL renderer string, OS, engine, date, commit, dryRun flag, and thresholds.
  */
 import http from 'node:http';
+import {createHash} from 'node:crypto';
 import { readFileSync, existsSync, mkdirSync, writeFileSync, statSync } from 'node:fs';
 import { resolve, join, extname, dirname } from 'node:path';
-import { execSync, spawn } from 'node:child_process';
+import { execSync, execFileSync, spawn } from 'node:child_process';
 import { createServer } from 'node:net';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -30,7 +31,7 @@ const ROOT = resolve(HERE, '../..');
 const args = Object.fromEntries(process.argv.slice(2).reduce((a, v, i, arr) => (v.startsWith('--') ? [...a, [v.slice(2), arr[i + 1] && !arr[i + 1].startsWith('--') ? arr[i + 1] : 'true']] : a), []));
 const DIST = resolve(args.dist || (existsSync(join(ROOT, 'DELIVERY/FINAL/frontend')) ? join(ROOT, 'DELIVERY/FINAL/frontend') : join(ROOT, 'build/dist-1.8.3')));
 const OUT = resolve(args.out || join(HERE, 'MAC-REPORT.json'));
-const SHOTS = resolve(HERE, 'shots');
+const SHOTS = resolve(dirname(OUT), 'shots');
 const DRY_RUN = args.dryRun === 'true' || process.platform !== 'darwin';
 
 const MIME = {
@@ -121,7 +122,7 @@ function startSelfContainedServer(port) {
       req.on('end', () => {
         const body = raw ? JSON.parse(raw) : {};
         res.writeHead(200, { 'content-type': 'application/json', 'access-control-allow-origin': '*' });
-        if (u.pathname === '/__next') { nextKind = body.kind || 'bigwin'; return res.end(JSON.stringify({ ok: true, nextKind })); }
+        if (u.pathname === '/__next') { if(activeRound)return res.end(JSON.stringify({ok:false})); nextKind = body.kind || 'bigwin'; return res.end(JSON.stringify({ ok: true, nextKind })); }
         if (u.pathname === '/wallet/authenticate') {
           return res.end(JSON.stringify({
             balance: { amount: balance, currency: 'USD' },
@@ -216,138 +217,163 @@ function parseChromeMainThreadP95(traceEvents) {
   };
 }
 
-async function runChromeGpu(baseUrl) {
-  const launchOpts = DRY_RUN
-    ? { headless: true }
-    : { channel: 'chrome', headless: true, args: ['--use-gl=angle', '--use-angle=metal', '--enable-webgl', '--ignore-gpu-blocklist'] };
-  const browser = await pw.chromium.launch(launchOpts);
-  const phases = [];
-  let renderer = 'unknown';
-  try {
-    const scenarios = [
-      { name: '1920x1080_spin_cascade_bigwin', w: 1920, h: 1080, dpr: 1, kind: 'bigwin' },
-      { name: '2560x1440@2_bonus_transition_totalwin', w: 2560, h: 1440, dpr: 2, kind: 'bonus' },
-      { name: '400x225_spin_cascade_bigwin', w: 400, h: 225, dpr: 1, kind: 'bigwin' },
-    ];
-    for (const sc of scenarios) {
-      await fetch(`${baseUrl}/__next`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind: sc.kind }) });
-      const ctx = await browser.newContext({ viewport: { width: sc.w, height: sc.h }, deviceScaleFactor: sc.dpr });
-      const page = await ctx.newPage();
-      const errors = [];
-      page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
-      page.on('pageerror', (e) => errors.push(String(e)));
-
-      await page.goto(`${baseUrl}/index.html?sessionID=mac-cr-${sc.name}&rgs_url=${encodeURIComponent(baseUrl)}&lang=en&currency=USD&nosplash=1`, { waitUntil: 'load' });
-      await page.waitForFunction(() => window.__exp06?.state && !document.getElementById('app').classList.contains('booting'), { timeout: 20000 });
-      // Measure real cold first spin immediately after .booting clears (no multi-second warmup mask!)
-      await page.waitForTimeout(250);
-
-      if (renderer === 'unknown') {
-        renderer = await page.evaluate(() => {
-          const c = document.createElement('canvas');
-          const gl = c.getContext('webgl') || c.getContext('experimental-webgl');
-          if (!gl) return 'no-webgl';
-          const ext = gl.getExtension('WEBGL_debug_renderer_info');
-          return ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
-        });
-      }
-
-      // Start Chrome CDP trace + rAF & LongTask recorder
-      const cdp = await ctx.newCDPSession(page);
-      const traceChunks = [];
-      cdp.on('Tracing.dataCollected', (d) => { if (d.value) traceChunks.push(...d.value); });
-      await cdp.send('Tracing.start', { categories: 'devtools.timeline,blink.user_timing,v8.execute', options: 'sampling-frequency=10000' });
-
-      await page.evaluate(() => {
-        const startT = performance.now();
-        window.__macPerf = { frames: [], slowFrames: [], longTasks: [], active: true };
-        try {
-          const obs = new PerformanceObserver((list) => {
-            for (const e of list.getEntries()) {
-              if (e.duration > 50) window.__macPerf.longTasks.push(+e.duration.toFixed(1));
-            }
-          });
-          obs.observe({ type: 'longtask', buffered: false });
-          window.__macPerf.obs = obs;
-        } catch {}
-        let last = startT;
-        let idx = 0;
-        const loop = (now) => {
-          const dt = now - last;
-          last = now;
-          if (dt > 0 && dt < 2000) {
-            window.__macPerf.frames.push(dt);
-            if (idx >= 3 && dt > 34.0) {
-              const app = document.getElementById('app');
-              const ov = document.getElementById('overlay');
-              const phase = app?.classList.contains('wiping') ? 'wiping'
-                : app?.classList.contains('swapping') ? 'swapping'
-                : (ov && !ov.hidden) ? (ov.querySelector('.intro') ? 'bonus_intro' : ov.querySelector('.bw.fs') ? 'total_win' : 'big_win')
-                : app?.classList.contains('bonus') ? 'bonus_play'
-                : window.__exp06?.state?.busy ? 'spin_cascade' : 'idle';
-              window.__macPerf.slowFrames.push({ phase, offsetMs: Math.round(now - startT), durationMs: +dt.toFixed(2) });
-            }
-            idx++;
-          }
-          if (window.__macPerf.active) requestAnimationFrame(loop);
-        };
-        requestAnimationFrame(loop);
-      });
-
-      // Trigger spin / bonus round and let all animations run!
-      await page.click('#btnSpin');
-      if (sc.kind === 'bonus') {
-        try {
-          await page.waitForSelector('#overlay:not([hidden]) .intro', { timeout: 5500 });
-          await page.waitForTimeout(350);
-          await page.click('#overlay').catch(() => page.keyboard.press('Enter').catch(() => {}));
-        } catch {}
-        await page.waitForTimeout(3800);
-      } else {
-        await page.waitForTimeout(3800);
-      }
-
-      // Stop frame & trace recording BEFORE taking proof screenshot (avoid PNG-encode stall!)
-      const perf = await page.evaluate(() => {
-        window.__macPerf.active = false;
-        window.__macPerf.obs?.disconnect?.();
-        return { frames: window.__macPerf.frames.slice(3), slowFrames: window.__macPerf.slowFrames, longTasks: window.__macPerf.longTasks };
-      });
-      const traceDone = new Promise((res) => cdp.once('Tracing.tracingComplete', res));
-      await cdp.send('Tracing.end');
-      await traceDone;
-      const traceStats = parseChromeMainThreadP95(traceChunks);
-
-      mkdirSync(SHOTS, { recursive: true });
-      await page.screenshot({ path: join(SHOTS, `chrome_${sc.name}.png`) });
-      await page.keyboard.press('Enter').catch(() => {});
-      await page.waitForTimeout(300);
-
-      const p95 = +pct(perf.frames, 95).toFixed(2);
-      const max = +(perf.frames.length ? Math.max(...perf.frames) : 0).toFixed(2);
-      phases.push({
-        scenario: sc.name,
-        viewport: `${sc.w}x${sc.h}@${sc.dpr}`,
-        frameCount: perf.frames.length,
-        frameP95Ms: p95,
-        frameMaxMs: max,
-        slowFramesOver34Ms: perf.slowFrames.slice(0, 20),
-        longTasksOver50Ms: perf.longTasks.length,
-        jsLongtasksOver50ms: traceStats.jsLongtasksOver50ms,
-        longTaskDurationsMs: perf.longTasks,
-        chromeTraceMainThreadP95Ms: traceStats.mainThreadP95Ms,
-        consoleErrors: errors.length,
-        errorSamples: errors.slice(0, 5),
-        pass: Boolean(p95 <= 17.0 && max <= 34.0 && perf.longTasks.length === 0 && traceStats.mainThreadP95Ms <= 8.0 && errors.length === 0),
-      });
-      await ctx.close();
+function scenarios(safari=false){
+  const cases=[];
+  for(const [w,h,dpr] of [[1920,1080,safari?2:1],[2560,1440,2],[400,225,1]]){
+    if(w===400&&safari)continue;
+    for(const kind of w===400?['bigwin']:['bigwin','bonus']){
+      const suffix=kind==='bonus'?'first_bonus_transition_totalwin':'spin_cascade_bigwin';
+      cases.push({name:w+'x'+h+'@'+dpr+'_'+suffix,w,h,dpr,kind});
     }
-  } finally {
-    await browser.close();
   }
-  return { engine: DRY_RUN ? 'chromium-dryrun' : 'google-chrome-mac', renderer, phases };
+  return cases;
 }
 
+// Runs verbatim in Chrome, Safari and diagnostic WebKit. Observe the actual
+// promises of the restored Board. The input, UI clock and DOM remain live.
+async function measureRound(kind){
+  const actual=()=>({w:innerWidth,h:innerHeight,innerWidth,innerHeight,dpr:devicePixelRatio});
+  const first=actual(),errors=[],frames=[],longTasks=[];
+  const now=()=>performance.now(),raf=()=>new Promise(resolve=>requestAnimationFrame(resolve));
+  const app=document.querySelector('#app'),spin=document.querySelector('#btnSpin');
+  const timeout=now()+25000;
+  while(!window.__exp06?.state||app.classList.contains('booting')||spin.disabled){
+    if(now()>timeout)throw Error('Spin unavailable');
+    await raf();
+  }
+  const api=window.__exp06,initial=api.state.rounds;
+  if(initial!==0||api.state.busy||api.hero().form!=='angel')throw Error('Fresh session required');
+  const {Board}=await import(new URL('./lib/presentation/board.js',location.href).href);
+  const original={},running=new Set();
+  for(const method of ['reveal','cascade']){
+    original[method]=Board.prototype[method];
+    Board.prototype[method]=async function(...args){
+      running.add(method);
+      try{return await original[method].apply(this,args);}
+      finally{running.delete(method);}
+    };
+  }
+  let entered=false,observer=null,changed=false;
+  const collect=rows=>{for(const e of rows)if(e.duration>50)longTasks.push({at:e.startTime,ms:e.duration});};
+  addEventListener('error',e=>errors.push(String(e.message||'resource error')),true);
+  addEventListener('unhandledrejection',e=>errors.push(String(e.reason)));
+  const logError=console.error;
+  console.error=(...args)=>{errors.push(args.map(String).join(' '));logError.apply(console,args);};
+  if(globalThis.PerformanceObserver?.supportedEntryTypes?.includes('longtask')){
+    observer=new PerformanceObserver(list=>collect(list.getEntries()));
+    observer.observe({entryTypes:['longtask']});
+  }
+  const overlay=document.querySelector('#overlay');
+  let last=await raf(),start=last,settled=false;
+  try{
+    spin.click();
+    while(now()-start<60000){
+      const t=await raf(),dt=t-last;last=t;
+      const bonus=app.classList.contains('bonus'),wiping=app.classList.contains('wiping');
+      if(innerWidth!==first.w||innerHeight!==first.h||devicePixelRatio!==first.dpr)changed=true;
+      const visible=!overlay.hidden&&!overlay.classList.contains('out');
+      const phases=[];
+      if(running.has('reveal'))phases.push(bonus?'bonus_spin':'spin');
+      if(running.has('cascade'))phases.push(bonus?'bonus_cascade':'cascade');
+      if(visible&&overlay.querySelector('.bw:not(.fs)'))phases.push('big_win');
+      if(visible&&overlay.querySelector('.bw.fs'))phases.push('total_win');
+      if(visible&&overlay.querySelector('.intro'))phases.push('bonus_intro');
+      if(wiping)phases.push(entered?'bonus_return':'first_bonus_entry');
+      if(bonus&&!wiping)entered=true;
+      if(!phases.length)phases.push(bonus?'bonus_play':'base');
+      frames.push({at:t-start,ms:dt,phases});
+      const state=api.state;
+      if(state.rounds===initial+1&&!state.busy&&!wiping&&state.life==='IDLE'){settled=true;break;}
+    }
+  }finally{
+    for(const method in original)Board.prototype[method]=original[method];
+    if(observer){collect(observer.takeRecords());observer.disconnect();}
+    console.error=logError;
+  }
+  const lastRound=api.lastRound();
+  return {first,end:actual(),changed,frames,longTasks,longTaskObserver:!!observer,errors,entered,settled,
+    betID:lastRound?.betID,payout:lastRound?.presented?.payout,rounds:api.state.rounds};
+}
+function summarize(sc,r,trace=null,external=[]){
+  const required=sc.kind==='bonus'?['spin','first_bonus_entry','bonus_intro','bonus_spin','bonus_cascade','total_win']:['spin','cascade','big_win'];
+  const stats=rows=>{
+    const values=rows.map(f=>f.ms),n=values.length;
+    return {frameCount:n,frameP95Ms:n?pct(values,95):null,frameMaxMs:n?Math.max(...values):null};
+  };
+  const phases={};
+  for(const name of new Set([...required,...r.frames.flatMap(f=>f.phases)])){
+    const selected=r.frames.filter(f=>f.phases.includes(name));
+    phases[name]={...stats(selected),actual:r.first,startMs:selected[0]?.at,endMs:selected.at(-1)?.at};
+  }
+  const total=stats(r.frames),errors=[...r.errors,...external];
+  const matches=size=>size.w===sc.w&&size.h===sc.h&&size.dpr===sc.dpr;
+  const covered=matches(r.first)&&matches(r.end)&&!r.changed&&r.settled&&r.rounds===1&&!!r.betID&&
+    r.payout===(sc.kind==='bonus'?3600:2800)&&r.entered===(sc.kind==='bonus')&&
+    required.every(k=>phases[k].frameCount>0)&&r.frames.every(f=>Number.isFinite(f.ms)&&f.ms>0);
+  const budget=x=>x.frameCount>0&&x.frameP95Ms<=17&&x.frameMaxMs<=34;
+  return {scenario:sc.name,requested:sc,actual:r.first,end:r.end,viewport:r.first.w+'x'+r.first.h+'@'+r.first.dpr,
+    ...total,phases,required,covered,betID:r.betID,payout:r.payout,settled:r.settled,changed:r.changed,
+    frameSamples:r.frames,slowFramesOver34Ms:r.frames.filter(f=>f.ms>34),
+    longTaskObserver:r.longTaskObserver,longTasksOver50Ms:r.longTasks.length,longTaskDurationsMs:r.longTasks,
+    consoleErrors:errors.length,errorSamples:errors.slice(0,5),chromeTraceMainThreadP95Ms:trace?.mainThreadP95Ms,trace,
+    pass:covered&&budget(total)&&required.every(k=>budget(phases[k]))&&!errors.length&&!r.longTasks.length&&
+      (!trace||trace.frameBuckets>0&&trace.mainThreadP95Ms<=8&&!trace.jsLongtasksOver50ms)};
+}
+function missing(sc,actual,reason){
+  return {scenario:sc.name,requested:sc,actual,viewport:actual?actual.w+'x'+actual.h+'@'+actual.dpr:null,
+    frameCount:0,frameP95Ms:null,frameMaxMs:null,longTasksOver50Ms:null,consoleErrors:null,covered:false,pass:false,reason};
+}
+async function runBrowser(baseUrl,chrome){
+  const engine=chrome?(DRY_RUN?'chromium-dryrun':'google-chrome-mac'):'webkit-diagnostic';
+  const launch=chrome&&!DRY_RUN?{channel:'chrome',headless:true,args:['--use-gl=angle','--use-angle=metal','--enable-webgl','--ignore-gpu-blocklist']}:{headless:true};
+  const browser=await (chrome?pw.chromium:pw.webkit).launch(launch);
+  const phases=[];let renderer='unknown';
+  try{
+    for(const sc of scenarios()){
+      await selectBook(baseUrl,sc);
+      const ctx=await browser.newContext({viewport:{width:sc.w,height:sc.h},deviceScaleFactor:sc.dpr});
+      const page=await ctx.newPage(),errors=[];
+      page.on('console',m=>{if(m.type()==='error')errors.push(m.text());});
+      page.on('pageerror',e=>errors.push(String(e)));
+      let actual;
+      try{
+        await page.goto(urlFor(baseUrl,engine,sc),{waitUntil:'load'});
+        await page.waitForFunction(()=>window.__exp06?.state&&!document.querySelector('#app.booting'),null,{timeout:25000});
+        actual=await page.evaluate(()=>({w:innerWidth,h:innerHeight,dpr:devicePixelRatio}));
+        if(renderer==='unknown')renderer=await page.evaluate(getRenderer);
+        const cdp=chrome?await ctx.newCDPSession(page):null,events=[];
+        if(cdp){
+          cdp.on('Tracing.dataCollected',d=>{if(d.value)events.push(...d.value);});
+          await cdp.send('Tracing.start',{categories:'devtools.timeline,blink.user_timing,v8.execute',options:'sampling-frequency=10000'});
+        }
+        const data=await page.evaluate(measureRound,sc.kind);
+        if(cdp){
+          const done=new Promise(resolve=>cdp.once('Tracing.tracingComplete',resolve));
+          await cdp.send('Tracing.end');await done;
+        }
+        const result=summarize(sc,data,chrome?parseChromeMainThreadP95(events):null,errors);
+        mkdirSync(SHOTS,{recursive:true});
+        await page.screenshot({path:join(SHOTS,engine+'_'+sc.name+'.png')});
+        phases.push(result);
+      }catch(e){phases.push(missing(sc,actual,String(e)));}
+      finally{await ctx.close();}
+    }
+  }finally{await browser.close();}
+  return {engine,renderer,phases};
+}
+function getRenderer(){
+  const gl=document.querySelector('#spineHero')?.getContext('webgl2');
+  if(!gl)return 'no-webgl';
+  const ext=gl.getExtension('WEBGL_debug_renderer_info');
+  return ext?gl.getParameter(ext.UNMASKED_RENDERER_WEBGL):gl.getParameter(gl.RENDERER);
+}
+async function selectBook(baseUrl,sc){
+  const r=await fetch(baseUrl+'/__next',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({kind:sc.kind})});
+  if(!r.ok||!(await r.json()).ok)throw Error('mock not settled before '+sc.name);
+}
+function urlFor(baseUrl,engine,sc){
+  return baseUrl+'/index.html?sessionID=mac-'+engine+'-'+encodeURIComponent(sc.name)+'&rgs_url='+encodeURIComponent(baseUrl)+'&lang=en&currency=USD&nosplash=1';
+}
 async function trySafariDriver(baseUrl) {
   if (DRY_RUN || process.platform !== 'darwin') return null;
   const sdBin = ['/System/Cryptexes/App/usr/bin/safaridriver', '/usr/bin/safaridriver'].find((p) => existsSync(p));
@@ -366,7 +392,7 @@ async function trySafariDriver(baseUrl) {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ capabilities: { alwaysMatch: { browserName: 'safari' } } }),
     });
-    if (!sr.ok) return null; // Remote Automation not enabled -> cleanly fall back to Playwright WebKit Metal
+    if (!sr.ok) return null;
     const sdata = await sr.json();
     sid = sdata.value?.sessionId;
     if (!sid) return null;
@@ -376,52 +402,40 @@ async function trySafariDriver(baseUrl) {
         method, headers: { 'content-type': 'application/json' },
         body: body !== undefined ? JSON.stringify(body) : undefined,
       });
-      return r.json();
+      const data=await r.json();
+      if(!r.ok||data.value?.error)throw Error(data.value?.message||'WebDriver '+r.status);
+      return data;
     };
-    const scenarios = [
-      { name: '1920x1080_spin_cascade_bigwin', w: 1920, h: 1080, dpr: 1, kind: 'bigwin' },
-      { name: '2560x1440_bonus_transition_totalwin', w: 2560, h: 1440, dpr: 2, kind: 'bonus' },
-    ];
-    const phases = [];
-    let renderer = 'unknown';
-    for (const sc of scenarios) {
-      await fetch(`${baseUrl}/__next`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind: sc.kind }) });
-      await wd('POST', '/window/rect', { width: sc.w, height: sc.h, x: 0, y: 0 });
-      await wd('POST', '/url', { url: `${baseUrl}/index.html?sessionID=safari-${sc.name}&rgs_url=${encodeURIComponent(baseUrl)}&lang=en&currency=USD&nosplash=1` });
-      await new Promise((r) => setTimeout(r, 1400));
-      const measure = async () => (await wd('POST','/execute/sync',{
-        script:'return {w:innerWidth,h:innerHeight,dpr:devicePixelRatio,ow:outerWidth,oh:outerHeight}', args:[]
-      })).value;
-      let actual = await measure();
-      if (actual.w !== sc.w || actual.h !== sc.h) {
-        await wd('POST','/window/rect',{width:sc.w+actual.ow-actual.w,height:sc.h+actual.oh-actual.h,x:0,y:0});
-        actual = await measure();
-      }
-      if (actual.w !== sc.w || actual.h !== sc.h || actual.dpr !== sc.dpr) {
-        phases.push({scenario:sc.name, requested:sc, actual, viewport:actual.w+'x'+actual.h+'@'+actual.dpr,
-          frameCount:0, frameP95Ms:null, frameMaxMs:null, longTasksOver50Ms:null, consoleErrors:null, pass:false, reason:'SAFARI_VIEWPORT_UNAVAILABLE'});
-        continue;
-      }
-      if (renderer === 'unknown') {
-        const rr = await wd('POST', '/execute/sync', { script: 'const c=document.createElement("canvas"),g=c.getContext("webgl");const e=g&&g.getExtension("WEBGL_debug_renderer_info");return e?g.getParameter(e.UNMASKED_RENDERER_WEBGL):(g?g.getParameter(g.RENDERER):"no-webgl");', args: [] });
-        renderer = rr.value || 'safari-webgl';
-      }
-      await wd('POST', '/execute/sync', {
-        script: 'const sT=performance.now();window.__macPerf={frames:[],slowFrames:[],longTasks:[],active:true};try{const o=new PerformanceObserver(l=>{for(const e of l.getEntries())if(e.duration>50)window.__macPerf.longTasks.push(+e.duration.toFixed(1));});o.observe({type:"longtask"});window.__macPerf.obs=o;}catch{}let last=sT,idx=0;const lp=n=>{const d=n-last;last=n;if(d>0&&d<2000){window.__macPerf.frames.push(d);if(idx>=3&&d>34){const a=document.getElementById("app"),ov=document.getElementById("overlay");const ph=a?.classList.contains("wiping")?"wiping":a?.classList.contains("swapping")?"swapping":(ov&&!ov.hidden)?(ov.querySelector(".intro")?"bonus_intro":ov.querySelector(".bw.fs")?"total_win":"big_win"):a?.classList.contains("bonus")?"bonus_play":"spin_cascade";window.__macPerf.slowFrames.push({phase:ph,offsetMs:Math.round(n-sT),durationMs:+d.toFixed(2)});}idx++;}if(window.__macPerf.active)requestAnimationFrame(lp);};requestAnimationFrame(lp);document.getElementById("btnSpin")?.click();',
-        args: [],
-      });
-      await new Promise((r) => setTimeout(r, sc.kind === 'bonus' ? 5000 : 3600));
-      const res = await wd('POST', '/execute/sync', { script: 'window.__macPerf.active=false;window.__macPerf.obs?.disconnect?.();return {frames:window.__macPerf.frames.slice(3),slowFrames:window.__macPerf.slowFrames,longTasks:window.__macPerf.longTasks};', args: [] });
-      const perf = res.value || { frames: [], slowFrames: [], longTasks: [] };
-      const p95 = +pct(perf.frames, 95).toFixed(2);
-      const max = +(perf.frames.length ? Math.max(...perf.frames) : 0).toFixed(2);
-      phases.push({
-        scenario: sc.name, actual, viewport: `${actual.w}x${actual.h}@${actual.dpr}`, frameCount: perf.frames.length,
-        frameP95Ms: p95, frameMaxMs: max, slowFramesOver34Ms: (perf.slowFrames || []).slice(0, 20),
-        longTasksOver50Ms: perf.longTasks.length,
-        longTaskDurationsMs: perf.longTasks, consoleErrors: 0,
-        pass: Boolean(perf.frames.length >= 30 && p95 <= 17.0 && max <= 34.0 && perf.longTasks.length === 0),
-      });
+    await wd('POST','/timeouts',{script:95000});
+    const phases=[];
+    let renderer='unknown';
+    const evaluate=async script=>(await wd('POST','/execute/sync',{script,args:[]})).value;
+    const measure=()=>evaluate('return {w:innerWidth,h:innerHeight,innerWidth,innerHeight,dpr:devicePixelRatio,ow:outerWidth,oh:outerHeight}');
+    for(const sc of scenarios(true)){
+      let actual;
+      try{
+        await selectBook(baseUrl,sc);
+        // Set the native window before navigation. Never relabel a clamped
+        // Safari window as the requested desktop or emulate the Retina DPR.
+        for(let i=0;i<4;i++){
+          actual=await measure();
+          if(actual.w===sc.w&&actual.h===sc.h)break;
+          await wd('POST','/window/rect',{width:sc.w+actual.ow-actual.w,height:sc.h+actual.oh-actual.h,x:0,y:0});
+          await new Promise(resolve=>setTimeout(resolve,150));
+        }
+        await wd('POST','/url',{url:urlFor(baseUrl,'safari',sc)});
+        actual=await measure();
+        if(actual.w!==sc.w||actual.h!==sc.h||actual.dpr!==sc.dpr){
+          phases.push(missing(sc,actual,'SAFARI_VIEWPORT_UNAVAILABLE'));continue;
+        }
+        const {value}=await wd('POST','/execute/async',{
+          script:'const done=arguments[arguments.length-1];('+measureRound.toString()+')(arguments[0]).then(done,e=>done({failure:String(e)}))',
+          args:[sc.kind]
+        });
+        if(!value||value.failure)throw Error(value?.failure||'Safari returned no samples');
+        if(renderer==='unknown')renderer=await evaluate('return ('+getRenderer.toString()+')()');
+        phases.push(summarize(sc,value));
+      }catch(e){phases.push(missing(sc,actual,String(e)));}
     }
     return { engine: 'safari-safaridriver-mac', renderer, phases };
   } catch {
@@ -435,153 +449,59 @@ async function trySafariDriver(baseUrl) {
 async function runWebKitEngine(baseUrl) {
   const safariRes = await trySafariDriver(baseUrl);
   if (safariRes) return safariRes;
-  // Fallback to Playwright WebKit (real macOS Apple Metal WebKit engine on Darwin!)
-  if (!pw.webkit) return { engine: 'webkit-unavailable', renderer: 'unavailable', phases: [] };
-  const browser = await pw.webkit.launch({ headless: true });
-  const phases = [];
-  let renderer = 'unknown';
-  try {
-    const scenarios = [
-      { name: '1920x1080_spin_cascade_bigwin', w: 1920, h: 1080, dpr: 1, kind: 'bigwin' },
-      { name: '2560x1440@2_bonus_transition_totalwin', w: 2560, h: 1440, dpr: 2, kind: 'bonus' },
-      { name: '400x225_spin_cascade_bigwin', w: 400, h: 225, dpr: 1, kind: 'bigwin' },
-    ];
-    for (const sc of scenarios) {
-      await fetch(`${baseUrl}/__next`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind: sc.kind }) });
-      const ctx = await browser.newContext({ viewport: { width: sc.w, height: sc.h }, deviceScaleFactor: sc.dpr });
-      const page = await ctx.newPage();
-      const errors = [];
-      page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
-      page.on('pageerror', (e) => errors.push(String(e)));
-
-      await page.goto(`${baseUrl}/index.html?sessionID=mac-wk-${sc.name}&rgs_url=${encodeURIComponent(baseUrl)}&lang=en&currency=USD&nosplash=1`, { waitUntil: 'load' });
-      await page.waitForFunction(() => window.__exp06?.state && !document.getElementById('app').classList.contains('booting'), { timeout: 20000 });
-      await page.waitForTimeout(250);
-
-      if (renderer === 'unknown') {
-        renderer = await page.evaluate(() => {
-          const c = document.createElement('canvas');
-          const gl = c.getContext('webgl') || c.getContext('experimental-webgl');
-          if (!gl) return 'no-webgl';
-          const ext = gl.getExtension('WEBGL_debug_renderer_info');
-          return ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
-        });
-      }
-
-      await page.evaluate(() => {
-        const startT = performance.now();
-        window.__macPerf = { frames: [], slowFrames: [], longTasks: [], active: true };
-        try {
-          const obs = new PerformanceObserver((list) => {
-            for (const e of list.getEntries()) {
-              if (e.duration > 50) window.__macPerf.longTasks.push(+e.duration.toFixed(1));
-            }
-          });
-          obs.observe({ type: 'longtask', buffered: false });
-          window.__macPerf.obs = obs;
-        } catch {}
-        let last = startT;
-        let idx = 0;
-        const loop = (now) => {
-          const dt = now - last;
-          last = now;
-          if (dt > 0 && dt < 2000) {
-            window.__macPerf.frames.push(dt);
-            if (idx >= 3 && dt > 34.0) {
-              const app = document.getElementById('app');
-              const ov = document.getElementById('overlay');
-              const phase = app?.classList.contains('wiping') ? 'wiping'
-                : app?.classList.contains('swapping') ? 'swapping'
-                : (ov && !ov.hidden) ? (ov.querySelector('.intro') ? 'bonus_intro' : ov.querySelector('.bw.fs') ? 'total_win' : 'big_win')
-                : app?.classList.contains('bonus') ? 'bonus_play'
-                : window.__exp06?.state?.busy ? 'spin_cascade' : 'idle';
-              window.__macPerf.slowFrames.push({ phase, offsetMs: Math.round(now - startT), durationMs: +dt.toFixed(2) });
-            }
-            idx++;
-          }
-          if (window.__macPerf.active) requestAnimationFrame(loop);
-        };
-        requestAnimationFrame(loop);
-      });
-
-      await page.click('#btnSpin');
-      if (sc.kind === 'bonus') {
-        try {
-          await page.waitForSelector('#overlay:not([hidden]) .intro', { timeout: 5500 });
-          await page.waitForTimeout(350);
-          await page.click('#overlay').catch(() => page.keyboard.press('Enter').catch(() => {}));
-        } catch {}
-        await page.waitForTimeout(3800);
-      } else {
-        await page.waitForTimeout(3800);
-      }
-
-      const perf = await page.evaluate(() => {
-        window.__macPerf.active = false;
-        window.__macPerf.obs?.disconnect?.();
-        return { frames: window.__macPerf.frames.slice(3), slowFrames: window.__macPerf.slowFrames, longTasks: window.__macPerf.longTasks };
-      });
-      mkdirSync(SHOTS, { recursive: true });
-      await page.screenshot({ path: join(SHOTS, `webkit_${sc.name}.png`) });
-      await page.keyboard.press('Enter').catch(() => {});
-      await page.waitForTimeout(300);
-      const p95 = +pct(perf.frames, 95).toFixed(2);
-      const max = +(perf.frames.length ? Math.max(...perf.frames) : 0).toFixed(2);
-      phases.push({
-        scenario: sc.name,
-        viewport: `${sc.w}x${sc.h}@${sc.dpr}`,
-        frameCount: perf.frames.length,
-        frameP95Ms: p95,
-        frameMaxMs: max,
-        slowFramesOver34Ms: perf.slowFrames.slice(0, 20),
-        longTasksOver50Ms: perf.longTasks.length,
-        longTaskDurationsMs: perf.longTasks,
-        consoleErrors: errors.length,
-        errorSamples: errors.slice(0, 5),
-        pass: Boolean(perf.frames.length >= 30 && p95 <= 17.0 && max <= 34.0 && perf.longTasks.length === 0 && errors.length === 0),
-      });
-      await ctx.close();
-    }
-  } finally {
-    await browser.close();
-  }
-  return { engine: 'webkit-mac', renderer, phases };
+  // No silent substitution for unavailable native Safari.
+  if(!DRY_RUN||!pw.webkit)return {engine:'safari-unavailable',renderer:'unavailable',phases:scenarios(true).map(sc=>missing(sc,null,'SAFARIDRIVER_UNAVAILABLE'))};
+  return runBrowser(baseUrl,false);
 }
 
 async function main() {
+  if(!DRY_RUN&&!args.zip)throw Error('Missing --zip for physical verification');
+  if(args.zip)execFileSync('python3',['-IB','-c',`import sys,zipfile
+from pathlib import Path
+root=Path(sys.argv[2])
+with zipfile.ZipFile(sys.argv[1]) as z:
+ files=[n for n in z.namelist() if not n.endswith('/')]
+ actual=[p.relative_to(root).as_posix() for p in root.rglob('*') if p.is_file()]
+ if not files or sorted(files)!=sorted(actual):raise ValueError("ZIP inventory mismatch")
+ for name in files:
+  if z.read(name)!=(root/name).read_bytes():raise ValueError("ZIP byte mismatch")
+`,args.zip,DIST]);
   mkdirSync(dirname(OUT), { recursive: true });
   const port = await getFreePort();
   const server = await startSelfContainedServer(port);
   const baseUrl = `http://127.0.0.1:${port}`;
   try {
-    const cr = await runChromeGpu(baseUrl);
+    const cr = await runBrowser(baseUrl,true);
     const wk = await runWebKitEngine(baseUrl);
     const allPhases = [...cr.phases, ...wk.phases];
-    const isRealGpu = !DRY_RUN && !/swiftshader|llvmpipe|software|paravirtual/i.test(cr.renderer) && !/swiftshader|llvmpipe|software|paravirtual/i.test(wk.renderer);
+    const physical=name=>!!name&&!/swiftshader|llvmpipe|software|paravirtual|no-webgl|unknown|unavailable/i.test(name);
+    const isRealGpu=!DRY_RUN&&/Apple M1/.test(os.cpus()[0]?.model||'')&&wk.engine==='safari-safaridriver-mac'&&physical(cr.renderer)&&physical(wk.renderer);
     const loadAvg = os.loadavg().map((x) => +x.toFixed(2));
     const uptimeStr = (() => { try { return execSync('uptime', { encoding: 'utf8' }).trim(); } catch { return ''; } })();
     const worstP95 = Math.max(...allPhases.map((p) => p.frameP95Ms));
     const worstMax = Math.max(...allPhases.map((p) => p.frameMaxMs));
     const totalLongTasks = allPhases.reduce((s, p) => s + p.longTasksOver50Ms, 0);
     const worstMainThreadP95 = Math.max(...cr.phases.map((p) => p.chromeTraceMainThreadP95Ms || 0));
-    const allPass = allPhases.length > 0 && allPhases.every((p) => p.pass);
+    const allPass = isRealGpu && cr.phases.length===scenarios().length && wk.phases.length===scenarios(true).length && allPhases.every((p) => p.pass);
 
     const totalConsoleErrors = allPhases.reduce((s, p) => s + (p.consoleErrors || 0), 0);
     const wkLongTasks = wk.phases.reduce((s, p) => s + (p.longTasksOver50Ms || 0), 0);
     // On real hardware GPU, require full GPU frame/longtask/trace pass (p95<=17ms, max<=34ms, LT=0, trace<=8ms, conErr=0).
     // On CI --dryRun (virtualized macOS without Metal GPU -> Vulkan SwiftShader LLVM 10 software emulation at ~2.4 fps),
     // report dryRun=true / realHardwareGpu=false / pass=false honestly in JSON, while exiting 0 when non-GPU checks
-    // (0 console errors across all 6 phases, 0 macOS WebKit longTasks, valid report) pass; Chrome main-thread p95 <= 8ms
+    // (0 console errors across all requested cases, 0 macOS WebKit longTasks, valid report) pass; Chrome main-thread p95 <= 8ms
     // is verified on Linux Subzero in qa/perf-v2.json and on real Mac Metal GPU when run without --dryRun.
-    const dryRunChecksPass = totalConsoleErrors === 0 && wkLongTasks === 0 && allPhases.length >= 6 && allPhases.every(p=>p.frameCount>0);
+    const dryRunChecksPass = totalConsoleErrors === 0 && wkLongTasks === 0 && DRY_RUN && allPhases.length===2*scenarios().length && allPhases.every(p=>p.covered);
     const exitOk = isRealGpu ? allPass : (DRY_RUN ? dryRunChecksPass : allPass);
 
     const report = {
-      schema: 'exp06.mac-gpu-report.v3',
+      schema: 'exp06.mac-gpu-report.v4',
+      zipSha256:args.zip?createHash('sha256').update(readFileSync(args.zip)).digest('hex'):null,
       generatedAtUtc: new Date().toISOString(),
       commit: gitCommit(),
-      tool: 'qa/gpu/mac-check.sh (playwright-core Chrome Metal + WebKit Metal)',
+      tool: 'qa/gpu/mac-check.sh (playwright-core Chrome + native safaridriver, WebKit diagnostic only)',
       os: `${os.platform()} ${os.release()} (${os.arch()})`,
+      cpu:os.cpus()[0]?.model,
       uptime: uptimeStr,
       loadAvg,
       dryRun: !isRealGpu,

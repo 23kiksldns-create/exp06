@@ -9,8 +9,8 @@ export async function series({page,baseUrl,sid,fps,out,id,shot}){
   };
   await page.evaluate(async fps=>{
     const {SpineScene}=await import('./lib/presentation/spine.js');
-    const {MAX_PHYSICAL_HEIGHT,projectLayer}=await import('./lib/presentation/spine-mesh.js');
-    const api=window.__exp06,p=SpineScene.prototype,step=p.stepAndRender;
+    const {MAX_PHYSICAL_HEIGHT,projectLayer,texturePoint}=await import('./lib/presentation/spine-mesh.js');
+    const p=SpineScene.prototype,step=p.stepAndRender;
     const series=window.series={fps,frames:[],seams:[],scenes:[],min:{},issues:[]};
     series.labels=[];series.symbols={};
     window.__spineLabels=(clip,time,layers)=>series.labels.push({clip,time,layers});
@@ -45,26 +45,49 @@ export async function series({page,baseUrl,sid,fps,out,id,shot}){
     window.landmarks={angel:rig.heroine.skeleton,devil:rig.heroineBonus.skeleton};
     // Same physical instant, before and after the requested change. Do not
     // advance the clock or reset physics for the boundary observation.
+    // Spine can switch the mouth to a different topology at mix alpha 0.
+    // Preserve identity, as in mesh-sweep, instead of zipping flat arrays.
     const pose=scene=>{
       const c=scene.views.character,s=c.skeleton;
       c.state.apply(s);s.updateWorldTransform(spine.Physics.pose);
-      const points=[];
+      const points=new Map(),lips=[];
       for(const layer of c[scene.form]){
-        const {id,slot,xy}=layer;
-        if(id.startsWith('blink')||slot.appliedPose.color.a===0)continue;
-        if(projectLayer(s,layer))for(const i of layer.indices)points.push(xy[2*i],xy[2*i+1]);
+        if(layer.id.startsWith('blink')||!projectLayer(s,layer))continue;
+        if(layer.slot.data.name==='character_mouth')lips.push(layer);
+        if(points.has(layer.id))throw Error('duplicate '+layer.id);
+        points.set(layer.id,{...layer,xy:layer.xy.slice()});
       }
-      return points;
+      if(points.size!==19||lips.length!==1||!['mouth','smile'].includes(lips[0].id))
+        throw Error('missing or duplicated H09 mesh '+[...points.keys()]);
+      return {points,lip:lips[0].id,clip:c.state.tracks[0].animation.name};
     };
     const set=p.setPose;
     p.setPose=function(name,...args){
       if(!this.initialized)return set.call(this,name,...args);
       const prev=this.pose,a=pose(this),ret=set.call(this,name,...args),b=pose(this);
-      let max=0;
-      for(let i=0;i<a.length;i+=2)max=Math.max(max,Math.hypot(a[i]-b[i],a[i+1]-b[i+1]));
-      const scale=Math.min(this.h*.93,this.w*1.25,MAX_PHYSICAL_HEIGHT/devicePixelRatio)/2920;
-      if(a.length!==b.length||!a.length||!Number.isFinite(max))series.issues.push('mesh missing at '+name);
-      series.seams.push({time:this.t,prev,name,form:this.form,px:max*scale,vertices:a.length/2});
+      const scale=Math.min(this.h*.93,this.w*1.25,MAX_PHYSICAL_HEIGHT/devicePixelRatio)*devicePixelRatio/2920;
+      let max=0,vertices=0,lipJump=null;
+      for(const [id,l] of a.points){
+        if(id===a.lip&&a.lip!==b.lip){
+          const into=b.points.get(b.lip);
+          if(l.slot!==into.slot)throw Error('mouth changed slot');
+          const uv=this.form==='angel'?[342/790,152/1098]:[459/790,136/1098];
+          const from=texturePoint(l,uv),to=texturePoint(into,uv);
+          if(!from||!to)throw Error('missing lip landmark');
+          lipJump=Math.hypot(from[0]-to[0],from[1]-to[1])*scale;
+          max=Math.max(max,lipJump);
+          continue;
+        }
+        const target=b.points.get(id);
+        if(!target||target.a!==l.a||l.indices!==target.indices)throw Error('mesh changed '+id);
+        for(const i of l.indices){
+          max=Math.max(max,Math.hypot(l.xy[2*i]-target.xy[2*i],l.xy[2*i+1]-target.xy[2*i+1])*scale);
+          vertices++;
+        }
+      }
+      if(!vertices||!Number.isFinite(max)||!(scale>0))throw Error('invalid mesh at '+name);
+      series.seams.push({time:this.t,prev,name,form:this.form,px:max,vertices,lipJump,
+        from:a.clip,to:b.clip,mouth:[a.lip,b.lip]});
       return ret;
     };
     p.stepAndRender=function(dt){
@@ -145,7 +168,7 @@ export async function series({page,baseUrl,sid,fps,out,id,shot}){
     }
   }finally{
     const data=await page.evaluate(()=>window.series);
-    writeFileSync(join(out,id+'-series-'+fps+'.json'),JSON.stringify({...data,rounds,issues}));
+    writeFileSync(join(out,id+'-series-'+fps+'.json'),JSON.stringify({...data,rounds,roundIssues:issues}));
     console.log('seams',data.seams.slice().sort((a,b)=>b.px-a.px).slice(0,3),'scenes',[...new Set(data.scenes)],'issues',issues);
   }
   const metrics=await page.evaluate(()=>{
@@ -160,7 +183,8 @@ export async function series({page,baseUrl,sid,fps,out,id,shot}){
     }
     for(const [clip,ids] of Object.entries({bigwin:[12],superwin:[12,75],megawin:[12,75,144],epicwin:[12,75,144,216],maxwin:[12,75,144,216,254],bonus_intro:[479],total_win_start:[415]}))
       for(const slot of ids)if(!stages[clip]?.[slot])issues.push('missing '+clip+' '+slot);
-    return {peaks,stages,symbols:window.series.symbols,frames:frames.length,maxSeam,minDensity,forms,clips,scenes:[...new Set(scenes)],issues,seams:seams.length};
+    const lipChanges=seams.filter(s=>s.lipJump!==null);
+    return {lipChanges:lipChanges.length,maxLipJump:Math.max(0,...lipChanges.map(s=>s.lipJump)),peaks,stages,symbols:window.series.symbols,frames:frames.length,maxSeam,minDensity,forms,clips,scenes:[...new Set(scenes)],issues,seams:seams.length};
   });
   console.log('SERIES',JSON.stringify(metrics));
   const pass=!issues.length&&!metrics.issues.length&&metrics.maxSeam<=1&&metrics.minDensity>=1&&metrics.forms.length===2&&metrics.clips.includes('win')&&metrics.seams>0&&['big','super','mega','epic','cap','bonus','total'].every(x=>metrics.scenes.includes(x));

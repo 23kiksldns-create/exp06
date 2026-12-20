@@ -54,7 +54,8 @@ function extent(v,index){
   const slot=v.skeleton.slots[index],p=slot.appliedPose,a=p.getAttachment();
   if(!a?.sequence||!slot.bone.active||!p.color.a)return null;
   const r=a instanceof S.RegionAttachment;
-  const xy=new Float32Array(r?8:a.worldVerticesLength);
+  const size=r?8:a.worldVerticesLength;
+  const xy=v.scratch?.length===size?v.scratch:(v.scratch=new Float32Array(size));
   if(r)a.computeWorldVertices(slot,a.getOffsets(p),xy,0,2);
   else a.computeWorldVertices(v.skeleton,slot,0,xy.length,xy,0,2);
   let l=Infinity,t=l,b=-l,h=b;
@@ -109,7 +110,7 @@ export class SpineScene {
     this.clock=clock;this.pose='idle';this.wrap=wrap;this.form='angel';
     this.canvas=document.createElement('canvas');this.canvas.width=this.canvas.height=0;this.canvas.id='spineHero';wrap.replaceChildren(this.canvas);
     this.active=false;this.t=0;
-    this.samples={};this.events=[];this.cells=new Map();this.fx=[];
+    this.samples={};this.events=[];this.cells=new Map();this.symbolStarts=new Map();this.symbolUpdate=0;this.fx=[];this.usedEffects=0;
     this.ready=shared.then(async data=>{
       this.data=data;
       const views=this.views=Object.fromEntries(names.filter(n=>!['character','symbols'].includes(n)).map(n=>[n,view(data[n])]));
@@ -128,7 +129,12 @@ export class SpineScene {
       this.initialized=true;
     });
   }
-  async warmTextures(form){await this.ready;await prepare(this.views.character[form]);}
+  async warmTextures(form){
+    await this.ready;
+    const layers=this.views.character[form];
+    await prepare(layers);
+    if(this.stage.gl)this.stage.batch(layers,images);
+  }
   loadBonus(){return this.warmTextures('devil');}
   layout(w,h,portrait){this.w=w;this.h=h;this.portrait=portrait;}
   note(event){if(this.events.length>=256)this.events.shift();this.events.push([this.t,event]);}
@@ -149,7 +155,7 @@ export class SpineScene {
     if(!this.controls)return;
     this.setPose('idle');this.controls.playSkip();this.anticipate(false);this.transitioning=false;
     for(const el of this.cells.keys()){el.style.transform='';el.style.opacity='';}
-    this.cells.clear();this.cleanEffects();
+    this.cells.clear();this.symbolStarts.clear();this.cleanEffects();
   }
   setReduced(v){this.reduced=v;}
   transition(){this.views.transition.play('transtion');this.transitioning=true;this.note('transtion');}
@@ -178,10 +184,18 @@ export class SpineScene {
     if(!base?.box)return;
     const clip=key+'_'+action;
     if(!this.data.symbols.findAnimation(clip))return;
-    const v=view(this.data.symbols);
-    v.play(clip,action==='static');
-    if(action!=='static')v.state.addAnimation(0,key+'_static',true,0);
-    this.cells.set(cell.el.firstElementChild,{v,base,action});
+    // Equal symbols requested before the same next update have the same
+    // skeleton data, timeline and origin. Keep separate clocks for staggered
+    // arrivals and never restart an earlier cell on a later request.
+    let group=this.symbolStarts.get(clip);
+    if(!group){
+      const v=view(this.data.symbols);
+      v.play(clip,action==='static');
+      if(action!=='static')v.state.addAnimation(0,key+'_static',true,0);
+      group={v,base,action};
+      this.symbolStarts.set(clip,group);
+    }
+    this.cells.set(cell.el.firstElementChild,group);
     this.note(clip);
   }
   award(tier,total=false,titles={}){
@@ -235,15 +249,26 @@ export class SpineScene {
     this.stage.draw(c.skeleton,c[this.form],images,this.w/2,this.h/2,height,report);
     b.step(dt);r.step(dt);
     this.paintScene(b,r);
-    for(const [el,{v,base,action}] of this.cells){
+    this.symbolStarts.clear();
+    const update=++this.symbolUpdate;
+    for(const [el,group] of this.cells){
       if(!el.isConnected){this.cells.delete(el);continue;}
-      v.step(dt);
-      const box=extent(v,base.slot),ref=base.box;
-      if(box&&ref.w&&ref.h){
-        const m=relativeAxes(box,ref);
-        el.style.transform='translate('+100*(box.x-ref.x)/ref.w+'%,'+100*(ref.y-box.y)/ref.h+'%) matrix('+m.join(',')+',0,0)';
-        globalThis.__spineSymbol?.(v.state.tracks[0].animation.name,base.slot,m,box.alpha);
-        el.style.opacity=box.alpha;
+      const {v,base,action}=group;
+      if(group.update!==update){
+        group.update=update;
+        v.step(dt);
+        group.box=extent(v,base.slot);
+        const box=group.box,ref=base.box;
+        if(box&&ref.w&&ref.h){
+          const m=relativeAxes(box,ref);
+          group.transform='translate('+100*(box.x-ref.x)/ref.w+'%,'+100*(ref.y-box.y)/ref.h+'%) matrix('+m.join(',')+',0,0)';
+          group.matrix=m;
+        }
+      }
+      if(group.box&&group.matrix){
+        el.style.transform=group.transform;
+        globalThis.__spineSymbol?.(v.state.tracks[0].animation.name,base.slot,group.matrix,group.box.alpha);
+        el.style.opacity=group.box.alpha;
       }
       if(action!=='static'&&v.state.tracks[0].animation.name.endsWith('_static')){
         this.cells.delete(el);el.style.transform='';el.style.opacity='';
@@ -282,7 +307,8 @@ export class SpineScene {
     let el=this.fx[k];
     if(!el){el=this.fx[k]=document.createElement('i');el.setAttribute('aria-hidden','true');}
     if(el.parentNode!==parent)parent.appendChild(el);
-    el.className='spine-fx '+kind;el.hidden=false;
+    if(el.className!=='spine-fx '+kind)el.className='spine-fx '+kind;
+    if(el.hidden)el.hidden=false;
     el.style.cssText=css+';opacity:'+box.alpha;
   }
   paintEffects(t,a,w,dt){
@@ -320,7 +346,8 @@ export class SpineScene {
         this.effect(k++,'flare',$('overlay'),b,'left:'+(50+b.x/64)+'%;top:'+(50-b.y/48)+'%;width:'+b.w/64+'%;height:'+b.h/48+'%');
       }
     }
-    for(;k<this.fx.length;k++)this.fx[k].hidden=true;
+    for(let i=k;i<this.usedEffects;i++)this.fx[i].hidden=true;
+    this.usedEffects=k;
   }
 }
 export const SPLASH_EXIT_CUES_S=[2.4,5,7.6,10];

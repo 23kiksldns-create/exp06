@@ -32,16 +32,18 @@ run_step() {
 }
 
 case "$TASK" in
-  spine_motion|spine_webkit|spine_film|series30|series60)
+  spine_motion|spine_webkit|spine_film|series30|series60|spine_compact)
     build_dist
     python3 qa/ci/candidate.py "$OUT_DIR"
     if [ "$TASK" = spine_motion ]; then run_step mesh node qa/ci/mesh-sweep.mjs "$OUT_DIR"; fi
     opt=()
     if [[ "$TASK" = series* ]]; then opt=(--fps "${TASK#series}"); fi
+    if [ "$TASK" = spine_compact ]; then opt=(--compact true); fi
     if [ "$TASK" = spine_webkit ]; then opt=(--engine webkit); fi
     if [ "$TASK" = spine_film ]; then opt=(--film true); fi
     run_step live node qa/ci/spine-live.mjs --dist build/spine-restored --out "$OUT_DIR/live.json" "${opt[@]}"
     if [ -f "$OUT_DIR/live.json" ]; then
+      run_step silhouette python3 qa/ci/inspect-silhouette.py "$OUT_DIR"
       python3 - "$OUT_DIR/live.json" <<'PYLOG'
 import json,sys
 x=json.load(open(sys.argv[1]))
@@ -55,6 +57,11 @@ PYLOG
     build_dist
     python3 qa/ci/candidate.py "$OUT_DIR"
     run_step sync node qa/ci/sync.mjs "$OUT_DIR" "$TASK"
+    ;;
+  spine_budget)
+    build_dist
+    python3 qa/ci/candidate.py "$OUT_DIR"
+    run_step performance env EXP06_REPORTS="$OUT_DIR" node code/scripts/qa-v2-suite.mjs build/spine-restored
     ;;
   spine_clean)
     build_dist
@@ -74,6 +81,10 @@ PYLOG
     run_step rgs_10000 node code/scripts/qa-v2-rgs-10k.mjs artifacts/math/fast-mobile-premium 1250 "$OUT_DIR/10k.json"
     run_step hostile node qa/hostile-network.mjs --dist build/spine-restored --out "$OUT_DIR/hostile.json"
     ;;
+  spine_zip)
+    build_dist
+    python3 qa/ci/candidate.py "$OUT_DIR"
+    ;;
   spine_package)
     build_dist
     python3 qa/ci/candidate.py "$OUT_DIR"
@@ -86,6 +97,9 @@ PYLOG
   smoke)
     build_dist
     python3 qa/ci/candidate.py "$OUT_DIR"
+    run_step mac_harness_syntax node --check qa/gpu/mac-check.mjs
+    run_step mac_shell_syntax bash -n qa/gpu/mac-check.sh
+    run_step inputs node qa/ci/text-inputs.mjs "$OUT_DIR/frontend.zip" "$OUT_DIR"
     run_step "restore_pair" python3 qa/ci/pair.py "$OUT_DIR"
     run_step "spine_contract" node qa/ci/spine-proof.mjs "$OUT_DIR"
     run_step "smoke_chromium_20" node qa/ci/smoke.mjs --dist build/spine-restored --engine chromium --rounds 20 --out "$OUT_DIR/smoke-chromium.json"

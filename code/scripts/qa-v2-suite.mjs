@@ -3,7 +3,7 @@
  * EXP06 v2 Studio Verification Suite:
  *  1. Splash cinematic v2 (§5) in Chromium + WebKit -> qa/splash-v2.json
  *  2. Main-thread frame budget & zero-longtask perf (§2, v2.1 §7) -> qa/perf-v2.json
- *  3. Optimization: pre-menu transfer <=15MB, TTI <=3s/5s, 200-round heap stability -> qa/optimization-v2.json
+ *  3. Optimization: pre-menu transfer <=15MB, TTI <=3s/4s, 200-round heap stability -> qa/optimization-v2.json
  *  4. Step-clock clip-seam audit <=1px on heroine transitions -> qa/anim-seam-v2.json
  */
 import { createRequire } from 'node:module';
@@ -18,6 +18,8 @@ const require = createRequire(import.meta.url);
 const { chromium, webkit } = require('playwright');
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+const REPORTS = resolve(ROOT,process.env.EXP06_REPORTS || 'qa');
+mkdirSync(REPORTS,{recursive:true});
 const DIST = resolve(ROOT, process.argv[2] || 'build/dist-1.8.3');
 const MATH = resolve(ROOT, process.argv[3] || 'artifacts/math/fast-mobile-premium');
 const QA_DIST = resolve(ROOT, process.argv[4] || 'build/dist-qa-clock');
@@ -118,7 +120,7 @@ async function runSplashChecks(baseUrl) {
   }
   const pass = Object.values(results).every((r) => r.pass);
   const out = { schema: 'exp06.splash-v2.v2-spline', generatedAtUtc: new Date().toISOString(), splineOnly: true, pass, results };
-  writeFileSync(join(ROOT, 'qa/splash-v2.json'), JSON.stringify(out, null, 2) + '\n');
+  writeFileSync(join(REPORTS, 'splash-v2.json'), JSON.stringify(out, null, 2) + '\n');
   console.log(`SPLASH_V2 ${pass ? 'PASS' : 'FAIL'}`, Object.entries(results).map(([k, v]) => `${k}:${v.pass ? 'OK' : 'FAIL'}(t=${v.currentTime}s,vid=${v.videoElements})`).join(' '));
   return out;
 }
@@ -348,7 +350,7 @@ async function runPerfAndMainThreadBudget(baseUrl) {
     pass,
     phases,
   };
-  writeFileSync(join(ROOT, 'qa/perf-v2.json'), JSON.stringify(out, null, 2) + '\n');
+  writeFileSync(join(REPORTS, 'perf-v2.json'), JSON.stringify(out, null, 2) + '\n');
   console.log(`PERF_V2 ${pass ? 'PASS' : 'FAIL'}`, Object.entries(phases).map(([k, v]) => `${k}:p95=${v.mainThreadP95Ms}ms/maxTask=${v.maxSingleTaskMs}ms/jsLt=${v.jsLongtasksOver50ms}/obsLt=${v.observerLongtasksOver50ms}`).join(' | '));
   return out;
 }
@@ -471,13 +473,13 @@ async function runOptimizationAudit(baseUrl) {
     engine: 'chromium+webkit',
     os: `${os.platform()} ${os.release()} (${os.arch()})`,
     renderer: 'playwright-headless',
-    thresholds: { maxPreMenuMB: 15.0, maxTtiChromiumMs: 3000, maxTtiWebkitMs: 5000, maxMemGrowth200RoundsPct: 10.0 },
+    thresholds: { maxPreMenuMB: 15.0, maxTtiChromiumMs: 3000, maxTtiWebkitMs: 4000, maxMemGrowth200RoundsPct: 10.0 },
     pass,
     preMenuTransfer: transfer,
     tti,
     memory200Rounds: memAudit,
   };
-  writeFileSync(join(ROOT, 'qa/optimization-v2.json'), JSON.stringify(out, null, 2) + '\n');
+  writeFileSync(join(REPORTS, 'optimization-v2.json'), JSON.stringify(out, null, 2) + '\n');
   console.log(`OPT_V2 ${pass ? 'PASS' : 'FAIL'} transfer=${transfer.totalMB}MB ttiCr=${tti.chromium.ttiMs}ms ttiWk=${tti.webkit.ttiMs}ms heapGrowth=${memAudit.growthPct}%`);
   return out;
 }

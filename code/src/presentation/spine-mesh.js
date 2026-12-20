@@ -58,8 +58,8 @@ export function bind(s,rig){
     const a=id==='smile'?s.getAttachment(slot.data.index,'character_mouth_smile'):slot.appliedPose.getAttachment();
     if(!(a instanceof S.MeshAttachment||a instanceof S.RegionAttachment))throw Error('Missing native '+name);
     const region=a instanceof S.RegionAttachment,n=region?8:a.worldVerticesLength;
-    const xy=new Float32Array(n),uv=new Float32Array(n),data=new Float32Array(n*2);
-    const layer={a,slot,region,xy,uv,data,id,src,source};
+    const xy=new Float32Array(n),uv=new Float32Array(n);
+    const layer={a,slot,region,xy,uv,id,src,source};
     world(s,layer);
     const [x,y,w,h]=box,[W,H]=[790,1098];
     const sign=rig.skeleton.facing===1?-1:1;
@@ -130,23 +130,64 @@ export class Stage {
     const p=g.createProgram();
     shader(g,p,g.VERTEX_SHADER,`#version 300 es
 layout(location=0) in vec4 vertex;
+layout(location=1) in vec4 limits;
+layout(location=2) in float opacity;
+flat out vec4 bounds;
+flat out float alpha;
 out vec2 uv;
 uniform vec2 size;
-void main(){uv=vertex.zw;gl_Position=vec4((vertex.xy/size*2.-1.)*vec2(1.,-1.),0.,1.);}`);
+void main(){bounds=limits;alpha=opacity;uv=vertex.zw;gl_Position=vec4((vertex.xy/size*2.-1.)*vec2(1.,-1.),0.,1.);}`);
     shader(g,p,g.FRAGMENT_SHADER,`#version 300 es
 precision highp float;
 in vec2 uv;
 out vec4 color;
 uniform sampler2D tex;
-uniform float alpha;
-void main(){color=alpha*texture(tex,uv);}`);
+flat in vec4 bounds;
+flat in float alpha;
+void main(){color=alpha*texture(tex,clamp(uv,bounds.xy,bounds.zw));}`);
     g.linkProgram(p);if(!g.getProgramParameter(p,g.LINK_STATUS))throw Error(g.getProgramInfoLog(p));
     g.useProgram(p);g.enable(g.BLEND);g.blendFunc(g.ONE,g.ONE_MINUS_SRC_ALPHA);
     g.pixelStorei(g.UNPACK_PREMULTIPLY_ALPHA_WEBGL,true);
-    g.bindBuffer(g.ARRAY_BUFFER,g.createBuffer());g.bindBuffer(g.ELEMENT_ARRAY_BUFFER,g.createBuffer());
-    g.enableVertexAttribArray(0);g.vertexAttribPointer(0,4,g.FLOAT,false,0,0);
-    this.alpha=g.getUniformLocation(p,'alpha');this.size=g.getUniformLocation(p,'size');
-    this.textures=new WeakMap();
+    g.bindBuffer(g.ARRAY_BUFFER,g.createBuffer());
+    for(const [i,n,offset] of [[0,4,0],[1,4,16],[2,1,32]]){
+      g.enableVertexAttribArray(i);g.vertexAttribPointer(i,n,g.FLOAT,false,36,offset);
+    }
+    this.size=g.getUniformLocation(p,'size');
+    this.batches=new WeakMap();
+  }
+  // One draw per actor. Upload every decoded crop 1:1, without canvas
+  // resampling. Clamp bilinear taps at texel centres, just as on separate
+  // CLAMP_TO_EDGE textures. Preserve slot order and all submitted triangles.
+  batch(layers,images){
+    if(this.batches.has(layers))return this.batches.get(layers);
+    const g=this.gl,boxes=new Map();
+    const ordered=layers.slice().sort((a,b)=>(b.trim?.[3]??b.source[1])-(a.trim?.[3]??a.source[1]));
+    let x=0,y=0,row=0,width=0,count=0;
+    for(const l of ordered){
+      const image=images.get(l.src);
+      if(!image)return null;
+      const {width:w,height:h}=image.bitmap;
+      if(x+w>2048){y+=row;x=row=0;}
+      boxes.set(l,{x,y,w,h,im:image.bitmap});
+      x+=w;width=Math.max(width,x);row=Math.max(row,h);
+      count+=l.indices.length;
+    }
+    const height=y+row;
+    if(Math.max(width,height)>g.getParameter(g.MAX_TEXTURE_SIZE))throw Error('H09 atlas exceeds device limit');
+    const tex=g.createTexture();
+    g.bindTexture(g.TEXTURE_2D,tex);
+    g.texParameteri(g.TEXTURE_2D,g.TEXTURE_MIN_FILTER,g.LINEAR);
+    g.texParameteri(g.TEXTURE_2D,g.TEXTURE_MAG_FILTER,g.LINEAR);
+    g.texStorage2D(g.TEXTURE_2D,1,g.RGBA8,width,height);
+    for(const [l,b] of boxes){
+      g.texSubImage2D(g.TEXTURE_2D,0,b.x,b.y,g.RGBA,g.UNSIGNED_BYTE,b.im);
+      b.u0=(b.x+.5)/width;b.v0=(b.y+.5)/height;
+      b.u1=(b.x+b.w-.5)/width;b.v1=(b.y+b.h-.5)/height;
+      b.uv=(l.trimUV||l.uv).map((v,i)=>i%2?(b.y+v*b.h)/height:(b.x+v*b.w)/width);
+    }
+    const batch={tex,boxes,buffer:new Float32Array(count*9)};
+    this.batches.set(layers,batch);
+    return batch;
   }
   clear(w,h){
     const c=this.canvas,dpr=devicePixelRatio||1,g=this.gl;
@@ -157,29 +198,34 @@ void main(){color=alpha*texture(tex,uv);}`);
     g.viewport(0,0,c.width,c.height);g.uniform2f(this.size,w,h);g.clear(g.COLOR_BUFFER_BIT);
   }
   draw(s,layers,images,x,y,h,report){
+    const g=this.gl,batch=g&&this.batch(layers,images);
+    if(g&&!batch)throw Error('incomplete H09 texture set');
+    let n=0;
     for(const layer of layers){
-      const {xy,data,id,src,source,uv,indices,slot,a}=layer;
+      const {xy,id,src,source,uv,indices,slot,a}=layer;
       const image=images.get(src),alpha=projectLayer(s,layer);
       if(!image||!alpha)continue;
       const {bitmap:im,trimmed}=image;
       const gpuUV=trimmed?layer.trimUV:uv;
       for(let j=0;j<xy.length;j+=2){
-        data[j*2]=xy[j]=x+xy[j]*h/2920;
-        data[j*2+1]=xy[j+1]=y+(460-xy[j+1])*h/2920;
-        data[j*2+2]=gpuUV[j];data[j*2+3]=gpuUV[j+1];
+        xy[j]=x+xy[j]*h/2920;
+        xy[j+1]=y+(460-xy[j+1])*h/2920;
       }
       if(report)report(src,xy,rasterMinimum({xy,uv:gpuUV,indices,width:im.width,height:im.height,sourceWidth:trimmed?layer.trim[2]:source[0],sourceHeight:trimmed?layer.trim[3]:source[1],dpr:devicePixelRatio}),{id,uv,indices,alpha,probe:layer.probe,point:texturePoint(layer,layer.probe),slot:slot.data.name,attachment:a.name});
-      const g=this.gl;
       if(!g){paintTriangles(this.ctx,im,xy,gpuUV,indices,alpha);continue;}
-      if(!this.textures.has(im)){
-        const tex=g.createTexture();this.textures.set(im,tex);g.bindTexture(g.TEXTURE_2D,tex);
-        g.texParameteri(g.TEXTURE_2D,g.TEXTURE_WRAP_S,g.CLAMP_TO_EDGE);
-        g.texParameteri(g.TEXTURE_2D,g.TEXTURE_WRAP_T,g.CLAMP_TO_EDGE);
-        g.texImage2D(g.TEXTURE_2D,0,g.RGBA,g.RGBA,g.UNSIGNED_BYTE,im);g.texParameteri(g.TEXTURE_2D,g.TEXTURE_MIN_FILTER,g.LINEAR);
+      const {buffer,boxes}=batch,b=boxes.get(layer);
+      for(const index of indices){
+        const i=index*2;
+        buffer[n++]=xy[i];buffer[n++]=xy[i+1];
+        buffer[n++]=b.uv[i];buffer[n++]=b.uv[i+1];
+        buffer[n++]=b.u0;buffer[n++]=b.v0;buffer[n++]=b.u1;buffer[n++]=b.v1;
+        buffer[n++]=alpha;
       }
-      g.bindTexture(g.TEXTURE_2D,this.textures.get(im));g.uniform1f(this.alpha,alpha);
-      g.bufferData(g.ARRAY_BUFFER,data,g.STREAM_DRAW);g.bufferData(g.ELEMENT_ARRAY_BUFFER,indices,g.STREAM_DRAW);
-      g.drawElements(g.TRIANGLES,indices.length,g.UNSIGNED_SHORT,0);
+    }
+    if(n){
+      g.bindTexture(g.TEXTURE_2D,batch.tex);
+      g.bufferData(g.ARRAY_BUFFER,batch.buffer,g.STREAM_DRAW,0,n);
+      g.drawArrays(g.TRIANGLES,0,n/9);
     }
   }
 }

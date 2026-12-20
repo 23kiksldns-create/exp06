@@ -2,7 +2,7 @@
 // Each invocation launches fresh browser processes and fresh mock sessions.
 import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
-import {readFileSync,writeFileSync,mkdirSync,readdirSync,copyFileSync} from 'node:fs';
+import {readFileSync,writeFileSync,mkdirSync,readdirSync} from 'node:fs';
 import {join} from 'node:path';
 const out=process.argv[2],dist='build/spine-restored';
 const sha=path=>createHash('sha256').update(readFileSync(path)).digest('hex');
@@ -12,12 +12,12 @@ const zip=join(out,'frontend.zip'),digest=sha(zip),tree=fingerprint();
 const report={zip:digest,tree,passes:[],pass:false};
 const save=()=>writeFileSync(join(out,'clean.json'),JSON.stringify(report,null,2));
 for(let n=1;n<=2;n++){
- const dir=join(out,'pass-'+n);mkdirSync(dir,{recursive:true});
+ const dir=join(out,'pass-'+n);mkdirSync(dir);
  const result={start:new Date().toISOString(),zip:sha(zip),tree:fingerprint(),tests:[]};
  if(result.zip!==digest||result.tree!==tree)throw Error('different input');
  report.passes.push(result);save();
  function check(name,cmd,argv,files=[]){
-  const child=spawnSync(cmd,argv,{stdio:'inherit'});
+  const child=spawnSync(cmd,argv,{stdio:'inherit',env:{...process.env,EXP06_REPORTS:dir}});
   const metrics={};
   function failed(obj){return !!obj&&typeof obj==='object'&&(obj.pass===false||Object.values(obj).some(failed));}
   for(const file of files){
@@ -27,7 +27,10 @@ for(let n=1;n<=2;n++){
   result.tests.push({name,status:child.status,metrics,pass:child.status===0&&Object.values(metrics).every(Boolean)});save();
  }
  check('unit','npm',['--prefix','code','test']);
- check('originality','node',['qa/originality.mjs']);
+ // Private corpus stays out of the public job. A clean browser pair alone
+ // cannot certify originality. Join by ZIP and audited input hashes privately.
+ report.privateOriginality={required:true,zip:digest,status:'REQUIRES_PRIVATE_AUDIT'};
+ check('originality-inputs','node',['qa/ci/text-inputs.mjs',zip,dir],['text-inputs.json']);
  check('curves','node',['qa/ci/spine-proof.mjs',dir]);
  check('mesh','node',['qa/ci/mesh-sweep.mjs',dir],['sweep.json']);
  for(const engine of ['chromium','webkit']){
@@ -41,10 +44,7 @@ for(let n=1;n<=2;n++){
   check(name,'node',['qa/'+name+'.mjs','--dist',dist,'--out',join(dir,file),...extra],[file]);
  }
  check('no-video','node',['qa/no-video-audit.mjs','--zip',zip,'--out',join(dir,'no-video.json')],['no-video.json']);
- check('performance','node',['code/scripts/qa-v2-suite.mjs',dist]);
- for(const file of ['optimization-v2.json','perf-v2.json','splash-v2.json','ORIGINALITY.json']){
-  copyFileSync(join('qa',file),join(dir,file));
- }
+ check('performance','node',['code/scripts/qa-v2-suite.mjs',dist],['optimization-v2.json','perf-v2.json','splash-v2.json']);
  const audio=JSON.parse(readFileSync('qa/AUDIO-CHECK.json'));
  const loops=audio.loops||[],sfx=audio.sfx||[],key=sfx.filter(x=>x.keyEvent);
  result.tests.push({name:'audio',pass:loops.length>=12&&loops.every(l=>l.lufs>=-19&&l.lufs<=-17&&l.seam?.seamDiff<=2*l.seam?.interiorP999)&&

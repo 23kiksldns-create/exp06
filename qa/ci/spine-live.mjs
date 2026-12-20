@@ -47,7 +47,7 @@ async function main() {
   try{
     await waitHealth(baseUrl);
     browser=await bType.launch({headless:true});
-    const screens=args.fps?[[2560,1440,2],[425,812,2],[1920,1080,1]]:args.film?[[1920,1080,1],[425,812,1]]:ENGINE==='webkit'?[[1024,576,1],[425,812,2]]:[[2560,1440,2],[425,812,2]];
+    const screens=args.compact?[[960,540,1],[540,960,1]]:args.fps?[[2560,1440,2],[425,812,2],[1920,1080,1]]:args.film?[[1920,1080,1],[425,812,1]]:ENGINE==='webkit'?[[1024,576,1],[425,812,2]]:[[2560,1440,2],[425,812,2]];
     for(const [width,height,dpr] of screens){
       const size={width,height},id=width+'x'+height+'-'+dpr;
       const ctx=await browser.newContext({viewport:size,deviceScaleFactor:dpr,...(args.film?{recordVideo:{dir:'build/record',size:{width:width+(width%2),height}}}:{})});
@@ -94,7 +94,18 @@ async function main() {
           const {a,b:B,c,d}=matrix(el).scale(x,y);
           const peak=(Math.hypot(a+d,c-B)+Math.hypot(a-d,B+c))/2;
           if(!Number.isFinite(peak)){unknown[f]='matrix';return;}
-          if(peak>0)record(f,1/peak/devicePixelRatio);
+          if(peak>0){
+            record(f,1/peak/devicePixelRatio);
+            if(f.startsWith('win_emblem_')&&window.metrics[f].min===1/peak/devicePixelRatio){
+              const dpr=devicePixelRatio;
+              window.metrics[f].peak={
+                panel:el.closest('.bw')?.className, label:el.closest('.stage-label')?.className||null,
+                layout:[width,height],matrix:[a,B,c,d],dpr,
+                axes:[w*Math.hypot(a,B)*dpr,h*Math.hypot(c,d)*dpr],
+                bounds:[(w*Math.abs(a)+h*Math.abs(c))*dpr,(w*Math.abs(B)+h*Math.abs(d))*dpr]
+              };
+            }
+          }
         };
         const record=(key,n,t)=>{
           const a=window.metrics[key]??={min:Infinity,count:0};
@@ -247,6 +258,13 @@ async function main() {
       result.forms=['angel','devil'].map(f=>Object.keys(result.metrics).filter(x=>x.includes('_'+f+'_rig_')));
       result.moving=['angel','devil'].map((f,i)=>result.forms[i].filter(x=>new Set(result.trace.map(s=>s.points[x]?.join(',')).filter(Boolean)).size>1));
       delete result.trace;
+      result.loadedArt=[...new Set(loaded.map(([url])=>url).filter(url=>url.includes('/assets/art/')))];
+      if(args.compact){
+        for(const phase of ['base','bonus']){
+          const file='bg_'+phase+'_'+(width>height?'landscape':'portrait')+'_960.webp';
+          if(!result.metrics[file]?.count||!result.loadedArt.some(s=>s.endsWith('/'+file)))raw.errors.push('absent '+file);
+        }
+      }
       result.min=Math.min(...Object.values(result.metrics).map(m=>m.min));
       result.pass=(!args.fps||result.series?.pass===true)&&result.moving.every(x=>['torso','arm','legs','hair','wing_l','wing_r','upper','hand','head','front_hair','back_leg','back_upper','back_arm','back_hand','skirt','lining','mouth','eye','back_eye'].every(id=>x.some(src=>src.endsWith('_rig_'+id+'.png'))))&&result.min>=1&&!Object.keys(result.unknown).length&&result.readyMs<=(ENGINE==='webkit'?4000:3000)&&result.bytes>0&&result.bytes<=15000000;
       console.log('Minimums',JSON.stringify(Object.fromEntries(Object.entries(result.metrics).filter(([,v])=>v.min<1.01).map(([k,v])=>[k,v.min]))),'unknown',result.unknown,'bytes',result.bytes);

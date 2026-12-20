@@ -217,9 +217,22 @@ async function main() {
           await page.click('#btnModes');
           await page.click('.mode[data-m="HALO_AWAKENING"]');
           await page.click('button[data-a="ok"]');
-          await page.waitForFunction(()=>window.__exp06.hero().form==='devil'&&document.querySelector('#app.bonus:not(.wiping)')&&
-            !document.querySelector('#fsBar').hidden&&document.querySelectorAll('#board .sym').length===25,null,{timeout:60000});
-          const bonusRes = await measureOcclusion(page, `${engName}:${w}x${h}:bonus_hud`);
+          // A full DOM grid can still be above the board during its drop.
+          // Count and check collisions in the SAME frame, including entry.
+          const label=engName+':'+w+'x'+h+':bonus_hud';
+          const deadline=Date.now()+60000;
+          let bonusRes,probes=0;
+          do {
+            await page.waitForFunction(()=>window.__exp06.hero().form==='devil'&&
+              document.querySelector('#app.bonus:not(.wiping)')&&!document.querySelector('#fsBar').hidden,
+              null,{timeout:Math.max(1,deadline-Date.now())});
+            bonusRes=await measureOcclusion(page,label);
+            probes++;
+            if(bonusRes.collisionCount||bonusRes.visibleCells===25)break;
+            await page.waitForTimeout(32);
+          }while(Date.now()<deadline);
+          bonusRes.probes=probes;
+          if(!bonusRes.collisionCount&&bonusRes.visibleCells!==25)throw Error('bonus grid never settled '+label);
           results.push(bonusRes);
 
           for (const r of [idleRes, spinRes, bonusRes]) {
