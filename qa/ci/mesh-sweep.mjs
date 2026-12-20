@@ -42,7 +42,7 @@ function skirt(layers,t,schedule,fps,speed){
       if(samples.length<2)throw Error('Empty opaque band '+layer.src);
       return samples.sort((a,b)=>a[0]-b[0]);
     }
-    const a=band(upper,461),b=band(lower,380);
+    const a=band(upper,form==='angel'?481:506),b=band(lower,380);
     const left=Math.max(a[0][0],b[0][0]),right=Math.min(a.at(-1)[0],b.at(-1)[0]);
     if(!(right>left)){
       result.pass=false;result.skirt.detached??={t,schedule,fps,speed,form};continue;

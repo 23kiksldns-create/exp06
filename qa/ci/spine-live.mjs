@@ -165,7 +165,10 @@ async function main() {
         requestAnimationFrame(frame);
       }, {sizes:JSON.parse((await import('node:fs')).readFileSync('build/sizes.json')),immediate:ENGINE==='webkit'||!!args.fps});
       const sid='motion-'+id+'-'+Date.now();
-      const url=baseUrl+'/index.html?sessionID='+sid+'&rgs_url='+encodeURIComponent(baseUrl)+'&lang=en&currency=USD';
+      // The dedicated still capture holds the intro until the screenshot
+      // returns. WebKit readiness and fixed-rate runs use ordinary startup.
+      const hold=ENGINE!=='webkit'&&!args.fps;
+      const url=baseUrl+'/index.html?'+(hold?'splash=1&':'')+'sessionID='+sid+'&rgs_url='+encodeURIComponent(baseUrl)+'&lang=en&currency=USD';
       const shot=async label=>page.screenshot({path:join(out,id+'-'+label+'.jpg'),quality:90,scale:'css'});
       const start=Date.now();
       await page.goto(url,{waitUntil:'domcontentloaded'});

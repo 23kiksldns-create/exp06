@@ -88,7 +88,9 @@ export async function cutH09(page,dir){
      else if(id==='hand')keep=far&&wrist>=-11;
      else if(!l&&!r&&!curl&&!far){
       if(id==='head')keep=!!face[i];
-      if(id==='body')keep=(!face[i]||y>167)&&y<465;
+      // The DEVIL corset lifts relative to the front thigh around
+      // win 1.2 s. Carry the upper ruffle below the waist cut.
+      if(id==='body')keep=(!face[i]||y>167)&&y<(cut.elbow[0]>400?485:510);
       if(id==='legs')keep=y>=377;
      }
      if(!keep)continue;

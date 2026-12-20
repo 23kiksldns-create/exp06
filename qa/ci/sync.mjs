@@ -22,7 +22,7 @@ async function mock(op,body={}){
 }
 function install(){
  let now=0,id=0,generation=0;
- const timers=new Map(),raf=new Map(),starts=new WeakMap(),actors={};
+ const timers=new Map(),raf=new Map(),starts=new WeakMap(),running=new Set(),actors={};
  const realDate=Date.now();
  Date.now=()=>realDate+Math.floor(now);
  Object.defineProperty(performance,'now',{value:()=>now});
@@ -33,15 +33,17 @@ function install(){
  window.setInterval=(fn,ms,...a)=>schedule(fn,ms,a,true);
  window.clearTimeout=window.clearInterval=h=>timers.delete(h);
  // Advance original animations through the browser's own timing functions.
- const pause=a=>{if(!starts.has(a)){starts.set(a,now);a.pause();a.currentTime=0;}return a;};
+ const pause=a=>{if(!starts.has(a)){starts.set(a,now);running.add(a);a.pause();a.currentTime=0;}return a;};
  const animate=Element.prototype.animate;
  Element.prototype.animate=function(...args){return pause(animate.apply(this,args));};
  const tickAnimations=()=>{
-   for(const a of document.getAnimations()){
-     if(a.playState==='finished'||a.playState==='idle')continue;
-     pause(a);
+   for(const a of document.getAnimations())if(a.playState!=='finished'&&a.playState!=='idle')pause(a);
+   // Detached cells also own awaited WAAPI promises. They may no longer
+   // appear in document.getAnimations(), but still need their final tick.
+   for(const a of running){
+     if(a.playState==='finished'||a.playState==='idle'){running.delete(a);continue;}
      const t=now-starts.get(a),end=a.effect.getComputedTiming().endTime;
-     if(t>=end)a.finish();else a.currentTime=t;
+     if(t>=end){a.play();a.finish();running.delete(a);}else a.currentTime=t;
    }
  };
  const entry=e=>e&&({index:e.trackIndex,clip:e.animation.name,trackTime:e.trackTime,time:e.getAnimationTime(),loop:e.loop,
@@ -138,10 +140,14 @@ try{
  const seen=new Set();
  for(let tick=0;tick<1200;tick++){
    if(tick===114)await click(tick,'#splashPlay');
+   if(tick===146)await click(tick,'#btnTurbo');
    if(tick===166)await click(tick,'#btnSpin');
+   if(tick===450&&await page.evaluate(()=>window.__exp06.state.life==='PRESENTING'&&!window.__exp06.state.skip)){
+     await click(tick,'#btnSpin');
+   }
    if(tick>400&&!bonus&&await page.evaluate(()=>!window.__exp06.state.busy&&window.__exp06.state.rounds===1)){
      books.push(await force('HALO_AWAKENING',1,150,false));
-     await click(tick,'#btnTurbo');await click(tick,'#btnModes');
+     await click(tick,'#btnModes');
      await click(tick,'.mode[data-m="HALO_AWAKENING"]');await click(tick,'button[data-a="ok"]');bonus=true;
    }
    const sample=await page.evaluate(async tick=>{await window.advance();return window.readPose(tick);},tick);
@@ -161,6 +167,7 @@ try{
    if(record.errors.length)throw Error('page '+record.errors[0]);
  }
  const ledger=(await mock('snapshot')).ledger;
+ if(!ledger[0]?.settled||ledger[0].mode!=='BASE'||ledger[1]?.mode!=='HALO_AWAKENING'||ledger[0].betID===ledger[1].betID)record.errors.push('ledger mismatch');
  record.books=books;record.ledger=ledger;
  if(!bonus||books.some((b,i)=>String(ledger[i]?.bookId)!==String(b))||!tracks.samples.some(s=>s.skeleton==='main/character/devil'))throw Error('missing real bonus');
  const video=join(out,'EXP06-'+width+'x'+height+'.mp4');
