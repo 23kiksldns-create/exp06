@@ -26,7 +26,7 @@ export function buildFrontend({ skin, assetsDir, mathDir, profileDir, out, studi
   // legacy full-pose exports remain intact in source control.
   skin=structuredClone(skin);
   const native=join(ROOT,'../build/native');
-  const originals=JSON.parse(readFileSync(join(native,'h09.json'),'utf8'));
+  const originals=JSON.parse(readFileSync(join(native,'slots.json'),'utf8'));
   for(const key of ['heroine','heroineBonus']){
     const rig=skin.assets.heroineRig[key];
     const form=skin.assets[key].includes('angel')?'angel':'devil';
@@ -68,7 +68,7 @@ export function buildFrontend({ skin, assetsDir, mathDir, profileDir, out, studi
   // painted art referenced by the skin only (assets/art/<file> <- <assetsDir>/<file>)
   for (const r of new Set(skinArtRefs(skin))) {
     const file=r.replace(/^assets\/art\//, '');
-    const src=file.startsWith('heroine_') ? join(ROOT,'../assets/owner-final/heroine-h09',file)
+    const src=file.startsWith('heroine_')&&!existsSync(join(native,file)) ? join(ROOT,'../assets/owner-final/heroine-h09',file)
       : join(native,file);
     if (!existsSync(src)) throw new Error('missing painted asset ' + src);
     copyFileSync(src, join(out, r));

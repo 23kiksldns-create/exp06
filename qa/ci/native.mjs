@@ -5,12 +5,14 @@ import {execFileSync} from 'node:child_process';
 import {panorama} from '../../code/scripts/panorama.mjs';
 import {crest} from '../../code/scripts/crest.mjs';
 import {makeFrameSvg,makeChestClosedSvg,makeChestOpenSvg,makeParallaxSvg,SYMBOL_SVGS} from '../../code/scripts/build-v2-vector-art.mjs';
+import {cutH09} from '../../code/scripts/h09-slots.mjs';
 const {chromium}=createRequire(import.meta.url)('playwright');
 const browser=await chromium.launch();
 const out='build/native',sources={};
 mkdirSync(out,{recursive:true});
 try{
   const page=await browser.newPage({deviceScaleFactor:1});
+  await cutH09(page,out);
   async function draw(name,source,width,height,q=92){
     if(/<image|data:image/i.test(source))throw Error('embedded raster '+name);
     const svg=source.replace(/<\?xml[^>]*\?>/,'').replace('<svg ','<svg style="display:block;width:100%;height:100%" ');

@@ -1,0 +1,88 @@
+// Source-space cuts from R's H09 master. Mask only, no resampling.
+// Positions are pixels in the two different, non-mirrored paintings.
+import {readFileSync,writeFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+const cuts={
+ angel:{
+  head:[[296,14],[464,14],[471,164],[429,197],[378,210],[352,200],[333,175],[296,162]],
+  sleeve:[[374,235],[392,202],[421,193],[435,203],[442,226],[446,278],[457,323],[470,369],[497,419],[525,472],[541,495],[545,502],[641,487],[638,578],[531,570],[489,497],[433,417],[416,363],[406,307],[396,284]],
+  elbow:[417,362,475,341],cuff:[529,534,541,497],
+  left:[[28,89],[287,90],[281,143],[270,165],[268,194],[251,214],[246,295],[234,322],[252,368],[262,398],[139,522],[127,705],[26,705]],
+  right:[[519,97],[769,97],[767,692],[617,691],[572,484],[508,358],[481,248],[501,188]],
+  hair:[[424,57],[513,47],[590,203],[508,243],[566,292],[576,461],[518,457],[473,368],[433,282],[427,203]]
+ },
+ devil:{
+  head:[[328,20],[491,17],[483,168],[462,191],[427,209],[357,197],[325,160]],
+  sleeve:[[399,203],[378,202],[357,214],[342,272],[334,314],[310,380],[294,418],[257,468],[234,496],[158,501],[157,580],[239,582],[278,523],[341,439],[365,375],[386,310],[408,257],[414,230]],
+  elbow:[318,354,364,378],cuff:[234,498,252,535],
+  left:[[23,93],[253,92],[241,211],[309,266],[273,323],[230,392],[144,499],[111,602],[20,602]],
+  right:[[513,104],[778,109],[776,625],[625,588],[573,377],[582,325],[570,191]],
+  hair:[[328,45],[356,54],[369,174],[350,255],[348,331],[304,444],[232,463],[227,334],[230,199],[269,80]]
+ }
+};
+export async function cutH09(page,dir){
+ const spec=JSON.parse(readFileSync(dir+'/h09.json'));
+ for(const [form,art] of Object.entries(spec)){
+  const read=l=>readFileSync('assets/owner-final/heroine-h09/'+l.src.split('/').pop()).toString('base64');
+  const originals=Object.fromEntries(art.layers.map(l=>[l.id,l]));
+  const parts=await page.evaluate(async ({cut,idle,wings,hair})=>{
+   const decode=async b=>{const im=new Image();im.src='data:image/png;base64,'+b;await im.decode();return im;};
+   const master=await decode(idle),w=master.width,h=master.height;
+   const canvas=document.createElement('canvas');canvas.width=w;canvas.height=h;
+   const ctx=canvas.getContext('2d',{willReadFrequently:true});
+   const pixels=im=>{ctx.clearRect(0,0,w,h);ctx.drawImage(im,0,0);return ctx.getImageData(0,0,w,h);};
+   const src=pixels(master),result={};
+   const poly=list=>{const p=new Path2D();for(const [x,y] of list)p.lineTo(x,y);p.closePath();return p;};
+   const mask=list=>{ctx.clearRect(0,0,w,h);ctx.fill(poly(list));return ctx.getImageData(0,0,w,h).data;};
+   const face=mask(cut.head),sleeve=mask(cut.sleeve),lock=mask(cut.hair);
+   const left=mask(cut.left),right=mask(cut.right);
+   const wl=pixels(await decode(wings[0])).data,wr=pixels(await decode(wings[1])).data;
+   const strand=pixels(await decode(hair)).data;
+   function distance([a,b,c,d],x,y){
+    return ((y-b)*(c-a)-(x-a)*(d-b))/Math.hypot(c-a,d-b);
+   }
+   for(const id of ['wingL','wingR','legs','body','head','hair','upper','arm','hand']){
+    const dst=ctx.createImageData(w,h);
+    let L=w,T=h,R=0,B=0,count=0;
+    for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+     const i=4*(y*w+x)+3;if(!src.data[i])continue;
+     const far=!!sleeve[i],curl=!!(lock[i]&&strand[i]&&!far);
+     const l=!!(left[i]&&wl[i]&&!far&&!curl),r=!!(right[i]&&wr[i]&&!far&&!curl);
+     const elbow=distance(cut.elbow,x,y),wrist=distance(cut.cuff,x,y);
+     let keep=false;
+     if(id==='wingL')keep=l;
+     else if(id==='wingR')keep=r;
+     else if(id==='hair')keep=curl;
+     else if(id==='upper')keep=far&&elbow<15;
+     else if(id==='arm')keep=far&&elbow>=-16&&wrist<9;
+     else if(id==='hand')keep=far&&wrist>=-11;
+     else if(!l&&!r&&!curl&&!far){
+      if(id==='head')keep=!!face[i];
+      if(id==='body')keep=(!face[i]||y>167)&&y<583;
+      if(id==='legs')keep=y>=526;
+     }
+     if(!keep)continue;
+     dst.data.set(src.data.subarray(i-3,i+1),i-3);count++;
+     L=Math.min(L,x);T=Math.min(T,y);R=Math.max(R,x+1);B=Math.max(B,y+1);
+    }
+    if(!count)throw Error('Empty cut '+id);
+    ctx.putImageData(dst,0,0);
+    let probe,best=Infinity;
+    for(let y=T;y<B;y++)for(let x=L;x<R;x++){
+     const d=(x-(L+R)/2)**2+(y-(T+B)/2)**2;
+     if(dst.data[(y*w+x)*4+3]>192&&d<best){best=d;probe=[(x+.5)/w,(y+.5)/h];}
+    }
+    if(!probe)throw Error('Missing solid pixel '+id);
+    result[id]={probe,box:[L/w,T/h,(R-L)/w,(B-T)/h],count,png:canvas.toDataURL().split(',')[1]};
+   }
+   return result;
+  },{idle:read(art.idle),cut:cuts[form],hair:read(originals.hair),wings:[read(originals.wingL),read(originals.wingR)]});
+  art.layers=Object.entries(parts).map(([id,{box,count,png,probe}])=>{
+   const name='heroine_'+form+'_rig_'+({wingL:'wing_l',wingR:'wing_r',body:'torso'}[id]||id)+'.png';
+   const raw=Buffer.from(png,'base64');writeFileSync(dir+'/'+name,raw);
+   return {id,box,probe,source:art.idle.source,pivot:originals[id]?.pivot||[box[0]+box[2]/2,box[1]+box[3]/2],
+    src:'assets/art/'+name,master:art.idle.sha256,sha256:createHash('sha256').update(raw).digest('hex'),count};
+  });
+ }
+ writeFileSync(dir+'/slots.json',JSON.stringify(spec));
+}

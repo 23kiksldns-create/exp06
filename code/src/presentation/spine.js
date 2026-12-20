@@ -1,4 +1,4 @@
-import {reactToWin} from './character-track.js';
+import {reactToWin,flushReaction} from './character-track.js';
 import {attachChoreography} from '../spine/controller/choreography.mjs';
 import {bind,Stage,MAX_PHYSICAL_HEIGHT} from './spine-mesh.js';
 const S=globalThis.spine;
@@ -137,7 +137,7 @@ export class SpineScene {
       if(pose==='bigWin'||pose==='megaWin')this.controls.playShake();
     }else if(pose==='loss'||pose==='idle')this.idle();
   }
-  idle(){const c=this.views.character;if(c.state.tracks[0]?.animation.name!=='idle')c.play('idle',true);}
+  idle(){const c=this.views.character;c.pendingWin=null;if(c.state.tracks[0]?.animation.name!=='idle')c.play('idle',true);}
   pulseIdle(){this.setPose('idle');}
   pulseAnticipate(){this.setPose('anticipate');}
   cancelPose(){
@@ -221,7 +221,7 @@ export class SpineScene {
     const {character:c,reelhouse:r,backgrounds:b,transition:t,anticipation:a,screens:w}=this.views;
     this.t+=dt;
     this.controls.setSpeed({skip:this.clock.skip,turbo:this.clock.speed>1});
-    this.controls.advanceClock(dt);c.step(dt,this.controls);
+    this.controls.advanceClock(dt);flushReaction(c,this.controls);c.step(dt,this.controls);
     if(!this.stage)this.stage=new Stage(this.canvas);
     this.stage.clear(Math.ceil(this.w),Math.ceil(this.h));
     const height=Math.min(this.h*.93,this.w*1.25,MAX_PHYSICAL_HEIGHT/devicePixelRatio);

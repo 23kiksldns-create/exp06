@@ -2,52 +2,86 @@
 import { rasterMinimum } from './density.mjs';
 const S = globalThis.spine;
 export const MAX_PHYSICAL_HEIGHT=706;
-const slots = {wingL:'b_headwing_1',wingR:'b_headwing_2',body:'body',legs:'f_leg',
-  arm:'f_arm',armNear:'b_arm',hair:'b_hair_3',blink:'f_eyelid_closed'};
-const clamp = x => Math.min(1,Math.max(0,x));
-const split = (a,b,t) => [[a,1-t],[b,t]];
-function weights(id,x,y,rig,pivot) {
-  const B='body4',H='body21',P='body2';
-  // H09 has one continuous dress to y=.60. Spread the spine influence over
-  // the full cloth, including the side panels, and lock the hem to the pelvis.
-  const neck=clamp((.365-y)/.21),hip=clamp((y-.365)/.218);
-  const base=[[B,1-hip-neck],[H,neck],[P,hip]];
-  if(id==='legs')return split(P,'f_leg2',clamp((y-.606)/.31)*.28);
-  if(id==='wingL'||id==='wingR'){
-    const left=id==='wingL',root=pivot;
-    return split(B,left?'b_headwing_1':'b_headwing_5',.25*clamp(Math.abs(x-root[0])/.28));
+// H09 registration in idle world coordinates, in skeleton units per source
+// pixel. Keep the actual Spine attachments, including weighted bind vertices,
+// triangle IDs, deform timelines, draw alpha, and slot ownership. The H09 back
+// wings belong to the shoulder garment. The head ornaments and bird are separate.
+const placements={
+ wingL:['body',-104,1130,.38],wingR:['body',32,1130,.38],
+ body:['body',-38,1105,.46],legs:['f_leg',-352,-237,.265],
+ head:['head',-134,1660,1.48],hair:['b_hair_3',48,1290,1.35],
+ upper:['f_forearm',139,1222,1.14],arm:['f_arm',302,650,.78],
+ hand:['f_hand',282,356,.65],blink:['f_eyelid_closed',-109,1642,.44]
+};
+const quad=new Uint16Array([0,1,2,2,3,0]);
+function world(s,l){
+  const {slot,a,xy,region}=l;
+  if(region)a.computeWorldVertices(slot,a.getOffsets(slot.appliedPose),xy,0,2);
+  else a.computeWorldVertices(s,slot,0,xy.length,xy,0,2);
+}
+// Keep only original triangles intersecting the texture's nonempty rectangle.
+// The UV test also bounds the Canvas2D fallback, where texture clamping is unavailable.
+function textured(uv,tri,box){
+  const out=[],pad=.003,[x,y,w,h]=box;
+  for(let i=0;i<tri.length;i+=3){
+    const a=tri[i]*2,b=tri[i+1]*2,c=tri[i+2]*2;
+    if(Math.max(uv[a],uv[b],uv[c])<x-pad||Math.min(uv[a],uv[b],uv[c])>x+w+pad||
+       Math.max(uv[a+1],uv[b+1],uv[c+1])<y-pad||Math.min(uv[a+1],uv[b+1],uv[c+1])>y+h+pad)continue;
+    out.push(tri[i],tri[i+1],tri[i+2]);
   }
-  if(id==='hair')return split(H,'b_hair_15',.44*clamp((y-.10)/.30));
-  if(id==='armNear')return split(B,'body8',.22*clamp(Math.hypot(x-rig.skeleton.shoulderNear[0],y-.215)/.16));
-  // The long sleeve overlaps the hip but is sewn to the shoulder. It
-  // must never inherit the pelvis or neck weights from the corset.
-  if(id==='arm')return split(B,'f_forearm2',.08+.16*clamp((y-.20)/.32));
-  return base;
+  if(!out.length)throw Error('Empty attachment');
+  return new Uint16Array(out);
+}
+// QA only. Sample a painted pixel inside a rendered Spine triangle.
+export function texturePoint({indices,uv,xy},[u,v]){
+  for(let i=0;i<indices.length;i+=3){
+    const a=indices[i]*2,b=indices[i+1]*2,c=indices[i+2]*2;
+    const dx=u-uv[a],dy=v-uv[a+1],bx=uv[b]-uv[a],by=uv[b+1]-uv[a+1],cx=uv[c]-uv[a],cy=uv[c+1]-uv[a+1];
+    const det=bx*cy-cx*by;
+    if(!det)continue;
+    const f=(dx*cy-dy*cx)/det,g=(dy*bx-dx*by)/det;
+    if(f<0||g<0||f+g>1)continue;
+    return [0,1].map(j=>(1-f-g)*xy[a+j]+f*xy[b+j]+g*xy[c+j]);
+  }
+  return null;
 }
 export function bind(s,rig){
-  return [...rig.layers,{...rig.blink,id:'blink'}].map(({id,box,src,source,pivot})=>{
-    const slot=s.findSlot('character_'+slots[id]),a=new S.MeshAttachment(slot.data.name,null);
-    const [x0,y0,w,h]=box,cols=Math.ceil(w*16),rows=Math.ceil(h*27);
-    const uv=[],idx=[],bones=[],vertices=[];
-    for(let j=0;j<=rows;j++)for(let i=0;i<=cols;i++){
-      const u=i/cols,v=j/rows,x=x0+w*u,y=y0+h*v;
-      const X=(x-.5)*2100,Y=(.5-y)*2920+460;
-      const links=weights(id,x,y,rig,pivot).filter(([,w])=>w>0);
-      bones.push(links.length);
-      for(const [name,weight] of links){
-        const bone=s.findBone('character_'+name),p=bone.appliedPose;
-        const dx=X-p.worldX,dy=Y-p.worldY,d=p.a*p.d-p.c*p.b;
-        bones.push(bone.data.index);
-        vertices.push((dx*p.d-dy*p.b)/d,(dy*p.a-dx*p.c)/d,weight);
-      }
-      uv.push(x,y);
-      const k=j*(cols+1)+i;
-      if(j<rows&&i<cols)idx.push(k,k+1,k+cols+1,k+1,k+cols+2,k+cols+1);
+  return [...rig.layers,{...rig.blink,id:'blink'}].map(({id,box,src,source,probe})=>{
+    const [name,cx,cy,units]=placements[id];
+    const slot=s.findSlot('character_'+name),a=slot.appliedPose.getAttachment();
+    if(!(a instanceof S.MeshAttachment||a instanceof S.RegionAttachment))throw Error('Missing native '+name);
+    const region=a instanceof S.RegionAttachment,n=region?8:a.worldVerticesLength;
+    const xy=new Float32Array(n),uv=new Float32Array(n),data=new Float32Array(n*2);
+    const layer={a,slot,region,xy,uv,data,id,src,source};
+    world(s,layer);
+    const [x,y,w,h]=box,[W,H]=source;
+    const sign=rig.skeleton.facing===1?-1:1;
+    const u=x+w/2,v=y+h/2;
+    let closest=Infinity,pin=0;
+    for(let i=0;i<n;i+=2){
+      const dx=xy[i]-cx,dy=xy[i+1]-cy;
+      uv[i]=u+sign*dx/(units*W);uv[i+1]=v-dy/(units*H);
+      if(dx*dx+dy*dy<closest){closest=dx*dx+dy*dy;pin=i;}
     }
-    a.bones=bones;a.vertices=new Float32Array(vertices);a.worldVerticesLength=uv.length;
-    a.triangles=new Uint16Array(idx);a.regionUVs=new Float32Array(uv);a.path=src;
-    return {id,a,slot,src,source,xy:new Float32Array(uv.length),data:new Float32Array(uv.length*2)};
+    const indices=textured(uv,region?quad:a.triangles,box);
+    const k=2920/H/units;
+    // Register the artwork around a source vertex, not the global origin.
+    // Translation of that vertex stays in the source skeleton's units.
+    return Object.assign(layer,{indices,sign,k,pin,probe:probe||[u,v],
+      ox:(uv[pin]-.5)*W*2920/H-sign*xy[pin],oy:(.5-uv[pin+1])*2920+460-xy[pin+1]});
   });
+}
+export function projectLayer(s,l){
+  const {a,slot,xy,pin,k,sign,ox,oy}=l,p=slot.appliedPose;
+  if(!slot.bone.active||!p.color.a||!p.getAttachment())return 0;
+  if(p.getAttachment()!==a)throw Error('Unregistered attachment switch '+slot.data.name);
+  world(s,l);
+  const x=xy[pin],y=xy[pin+1];
+  for(let i=0;i<xy.length;i+=2){
+    xy[i]=ox+sign*(x+(xy[i]-x)*k);
+    xy[i+1]=oy+y+(xy[i+1]-y)*k;
+  }
+  return p.color.a*a.color.a;
 }
 function shader(gl,program,type,source){
   const sh=gl.createShader(type);gl.shaderSource(sh,source);gl.compileShader(sh);
@@ -89,17 +123,16 @@ void main(){color=alpha*texture(tex,uv);}`);
     g.viewport(0,0,c.width,c.height);g.uniform2f(this.size,w,h);g.clear(g.COLOR_BUFFER_BIT);
   }
   draw(s,layers,images,x,y,h,report){
-    for(const {a,xy,data,slot,id,src,source} of layers){
-      const im=images.get(src),alpha=slot.appliedPose.color.a;
-      if(!im||alpha<.001||!slot.bone.active||id==='blink'&&!slot.appliedPose.getAttachment())continue;
-      a.computeWorldVertices(s,slot,0,xy.length,xy,0,2);
-      const uv=a.regionUVs,indices=a.triangles;
+    for(const layer of layers){
+      const {xy,data,id,src,source,uv,indices,pin,slot,a}=layer;
+      const im=images.get(src),alpha=projectLayer(s,layer);
+      if(!im||!alpha)continue;
       for(let j=0;j<xy.length;j+=2){
         data[j*2]=xy[j]=x+xy[j]*h/2920;
         data[j*2+1]=xy[j+1]=y+(460-xy[j+1])*h/2920;
         data[j*2+2]=uv[j];data[j*2+3]=uv[j+1];
       }
-      if(report)report(src,xy,rasterMinimum({xy,uv,indices,width:im.naturalWidth,height:im.naturalHeight,sourceWidth:source[0],sourceHeight:source[1],dpr:devicePixelRatio}),{id,uv,indices,alpha});
+      if(report)report(src,xy,rasterMinimum({xy,uv,indices,width:im.naturalWidth,height:im.naturalHeight,sourceWidth:source[0],sourceHeight:source[1],dpr:devicePixelRatio}),{id,uv,indices,alpha,probe:layer.probe,point:texturePoint(layer,layer.probe),slot:slot.data.name,attachment:a.name});
       const g=this.gl;
       if(!g){paintTriangles(this.ctx,im,xy,uv,indices,alpha);continue;}
       if(!this.textures.has(im)){

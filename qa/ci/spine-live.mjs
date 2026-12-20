@@ -50,7 +50,7 @@ async function main() {
     const screens=args.fps?[[2560,1440,2],[425,812,2],[1920,1080,1]]:args.film?[[1920,1080,1],[425,812,1]]:ENGINE==='webkit'?[[1024,576,1],[425,812,2]]:[[2560,1440,2],[425,812,2]];
     for(const [width,height,dpr] of screens){
       const size={width,height},id=width+'x'+height+'-'+dpr;
-      const ctx=await browser.newContext({viewport:size,deviceScaleFactor:dpr,...(args.film?{recordVideo:{dir:'build/record',size}}:{})});
+      const ctx=await browser.newContext({viewport:size,deviceScaleFactor:dpr,...(args.film?{recordVideo:{dir:'build/record',size:{width:width+(width%2),height}}}:{})});
       const page=await ctx.newPage(),result={id};results.push(result);
       page.on('pageerror',e=>{raw.errors.push(String(e));console.log(e.stack);});
       page.on('console',m=>{if(m.type()==='error')raw.errors.push(m.text());});
@@ -114,10 +114,10 @@ async function main() {
             joints,mix:state.tracks.map(track),character:state.tracks.map(e=>e&&[e.animation.name,e.trackTime]),parts:{}};
         };
         window.__spineMeasure=(src,xy,d,meta)=>{
-          const mid=2*Math.floor(xy.length/4);
-          if(current)current.parts[meta.id]={alpha:meta.alpha,uv:[meta.uv[mid],meta.uv[mid+1]],xy:[xy[mid],xy[mid+1]]};
+          if(!meta.point)throw Error('H09 registration misses '+src);
+          if(current)current.parts[meta.id]={slot:meta.slot,attachment:meta.attachment,alpha:meta.alpha,uv:meta.probe,xy:meta.point};
           record(src,d.density,d.triangle);
-          window.pixels[src]=[xy[0],xy[1],xy[xy.length-2],xy[xy.length-1]];
+          window.pixels[src]=meta.point;
         };
         function capturePlay(){
           const play=document.getElementById('splashPlay');
@@ -220,15 +220,21 @@ async function main() {
       result.moving=['angel','devil'].map((f,i)=>result.forms[i].filter(x=>new Set(result.trace.map(s=>s.points[x]?.join(',')).filter(Boolean)).size>1));
       delete result.trace;
       result.min=Math.min(...Object.values(result.metrics).map(m=>m.min));
-      result.pass=(!args.fps||result.series?.pass===true)&&result.moving.every(x=>['torso','arm','legs','hair','wing_l','wing_r'].every(id=>x.some(src=>src.endsWith('_rig_'+id+'.png'))))&&result.min>=1&&!Object.keys(result.unknown).length&&result.readyMs<=(ENGINE==='webkit'?4000:3000)&&result.bytes>0&&result.bytes<=15000000;
+      result.pass=(!args.fps||result.series?.pass===true)&&result.moving.every(x=>['torso','arm','legs','hair','wing_l','wing_r','upper','hand','head'].every(id=>x.some(src=>src.endsWith('_rig_'+id+'.png'))))&&result.min>=1&&!Object.keys(result.unknown).length&&result.readyMs<=(ENGINE==='webkit'?4000:3000)&&result.bytes>0&&result.bytes<=15000000;
       console.log('Minimums',JSON.stringify(Object.fromEntries(Object.entries(result.metrics).filter(([,v])=>v.min<1.01).map(([k,v])=>[k,v.min]))),'unknown',result.unknown,'bytes',result.bytes);
       console.log(id,result.readyMs,result.min,result.moving.map(x=>x.length));
       const video=page.video();await ctx.close();
       if(video){
         const src=await video.path(),dest=join(out,id+'.mp4');
-        execSync('ffmpeg -v error -i '+src+' -t 20 -c:v libx264 -preset fast -crf 15 -pix_fmt yuv444p '+dest);
-        result.filmSeconds=Number(execSync('ffprobe -v error -show_entries format=duration -of csv=p=0 '+dest));
-        if(result.filmSeconds<20)result.pass=false;
+        // Chromium records into an even-sized buffer. Retain the exact 425
+        // CSS pixels by cropping the right-hand padding after 4:4:4 conversion.
+        const probe=file=>JSON.parse(execSync('ffprobe -v error -select_streams v:0 -show_entries stream=width,height,pix_fmt,duration -of json '+file)).streams[0];
+        result.capture=probe(src);
+        if(result.capture.width!==width+width%2||result.capture.height!==height)throw Error('unexpected capture buffer');
+        execSync('ffmpeg -v error -i '+src+' -t 20 -vf format=yuv444p,crop='+width+':'+height+':0:0:exact=1 -c:v libx264 -preset fast -crf 15 -pix_fmt yuv444p '+dest);
+        result.stream=probe(dest);result.filmSeconds=Number(result.stream.duration);
+        console.log('STREAM',JSON.stringify(result.stream));
+        if(result.filmSeconds!==20||result.stream.width!==width||result.stream.height!==height||result.stream.pix_fmt!=='yuv444p')result.pass=false;
         const captured=JSON.parse((await import('node:fs')).readFileSync(join(out,id+'-tracks.json')));
         result.worldSamples=['angel','devil'].map(form=>captured.filter(f=>f.skeleton==='main/character/'+form&&f.joints.length===4&&f.tracks.character[0]).length);
         if(result.worldSamples.some(n=>n<2))result.pass=false;

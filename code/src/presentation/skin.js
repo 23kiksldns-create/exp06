@@ -24,7 +24,7 @@ export const SKIN_KEYS = ['schema', 'id', 'title', 'palette', 'symbols', 'modeNa
 // layers separated by scripts/art/rig.py (legs/torso split: scripts/art/rig-extras.mjs), z-order =
 // array order, geometry in canvas fractions.
 export const RIG_KEYS = ['heroine', 'heroineBonus'];
-export const RIG_LAYER_IDS = ['wingL', 'wingR', 'hair', 'legs', 'body', 'armNear', 'arm'];
+export const RIG_LAYER_IDS = ['wingL', 'wingR', 'hair', 'legs', 'body', 'armNear', 'arm', 'upper', 'head', 'hand'];
 export const RIG_LIMIT_KEYS = ['wingL', 'wingR', 'arm', 'hair', 'lift', 'breath', 'legs'];
 // Optional painted expression faces per rig (T054, scripts/art/expressions.py): overlays of the
 // body layer on the same canvas, shown above the body and below the hair (heroine-anim.js).

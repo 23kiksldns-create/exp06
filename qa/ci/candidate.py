@@ -18,10 +18,26 @@ with zipfile.ZipFile(z) as f:
   assert f.read('lib/spine/rig/'+n+'.skel')==Path('code/spine/rig/'+n+'.skel').read_bytes()
 from PIL import Image
 native=json.load(open('build/native/vectors.json'))
+slots=json.load(open('build/native/slots.json'))
+parts={Path(l['src']).name:l for spec in slots.values() for l in spec['layers']}
 sources={}
 for f in (root/'assets/art').iterdir():
  size=list(Image.open(f).size)
- if f.name.startswith('heroine_'):
+ if f.name in parts:
+  layer=parts[f.name]
+  assert size==[790,1098] and hashlib.sha256(f.read_bytes()).hexdigest()==layer['sha256']
+  master=Path('assets/owner-final/heroine-h09')/('_'.join(f.stem.split('_')[:2])+'_idle.png')
+  assert hashlib.sha256(master.read_bytes()).hexdigest()==layer['master']
+  with Image.open(f) as cut, Image.open(master) as idle:
+   assert cut.size==idle.size
+   count=0
+   for a,b in zip(cut.convert('RGBA').getdata(),idle.convert('RGBA').getdata()):
+    if a[3]:
+     assert a[3]==b[3] and all(abs(x-y)*a[3]<=255 for x,y in zip(a,b)),(f,a,b)
+     count+=1
+   assert count==layer['count']
+  kind='H09 native cut '+layer['master']
+ elif f.name.startswith('heroine_'):
   assert size==[790,1098] and f.read_bytes()==(Path('assets/owner-final/heroine-h09')/f.name).read_bytes()
   kind='H09 native'
  else:

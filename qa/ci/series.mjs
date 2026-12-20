@@ -9,7 +9,7 @@ export async function series({page,baseUrl,sid,fps,out,id,shot}){
   };
   await page.evaluate(async fps=>{
     const {SpineScene}=await import('./lib/presentation/spine.js');
-    const {MAX_PHYSICAL_HEIGHT}=await import('./lib/presentation/spine-mesh.js');
+    const {MAX_PHYSICAL_HEIGHT,projectLayer}=await import('./lib/presentation/spine-mesh.js');
     const api=window.__exp06,p=SpineScene.prototype,step=p.stepAndRender;
     const series=window.series={fps,frames:[],seams:[],scenes:[],min:{},issues:[]};
     series.labels=[];series.symbols={};
@@ -26,7 +26,7 @@ export async function series({page,baseUrl,sid,fps,out,id,shot}){
       if(!frame)return;
       if(!d.nativeChecked)series.issues.push('missing native geometry '+src);
       const {id,uv,alpha}=meta,pts=[];
-      const probes={wingL:['wingRootL','wingTipL'],wingR:['wingRootR','wingTipR'],body:['head','neck','shoulderNear','shoulderFar','spine','pelvis'],arm:['elbowFar','handFar'],legs:['kneeL','kneeR','ankleL','ankleR'],hair:['hairRoot']};
+      const probes={wingL:['wingRootL','wingTipL'],wingR:['wingRootR','wingTipR'],head:['head'],body:['neck','shoulderNear','shoulderFar','spine','pelvis'],arm:['elbowFar'],hand:['handFar'],legs:['kneeL','kneeR','ankleL','ankleR'],hair:['hairRoot']};
       for(const name of probes[id]||[]){
         const [u,v]=window.landmarks[frame.form][name];
         let best=Infinity,index=0;
@@ -48,11 +48,10 @@ export async function series({page,baseUrl,sid,fps,out,id,shot}){
       const c=scene.views.character,s=c.skeleton;
       c.state.apply(s);s.updateWorldTransform(spine.Physics.pose);
       const points=[];
-      for(const {a,slot,id} of c[scene.form]){
+      for(const layer of c[scene.form]){
+        const {id,slot,xy}=layer;
         if(id==='blink'||slot.appliedPose.color.a===0)continue;
-        const xy=new Float32Array(a.worldVerticesLength);
-        a.computeWorldVertices(s,slot,0,xy.length,xy,0,2);
-        points.push(...xy);
+        if(projectLayer(s,layer))for(const i of layer.indices)points.push(xy[2*i],xy[2*i+1]);
       }
       return points;
     };
@@ -152,7 +151,7 @@ export async function series({page,baseUrl,sid,fps,out,id,shot}){
     const {frames,seams,min,scenes,issues}=window.series;
     const maxSeam=Math.max(...seams.map(s=>s.px)),minDensity=Math.min(...Object.values(min));
     const forms=[...new Set(frames.map(f=>f.form))],clips=[...new Set(frames.map(f=>f.clip))];
-    for(const f of frames)if(!['wingL','wingR','hair','arm','body','legs'].every(id=>f.layers[id]?.alpha>0)){issues.push('missing layer at '+f.n);break;}
+    for(const f of frames)if(!['wingL','wingR','hair','arm','body','legs','upper','hand','head'].every(id=>f.layers[id]?.alpha>0)){issues.push('missing layer at '+f.n);break;}
     const peaks={},stages={};
     for(const {clip,layers} of window.series.labels)for(const l of layers){
       peaks[l.slot]=Math.max(peaks[l.slot]||0,l.scale);
