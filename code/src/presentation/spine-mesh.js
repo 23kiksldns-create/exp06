@@ -1,6 +1,7 @@
 // H09 parts in the original idle coordinate system. All motion is from Spine.
 import { rasterMinimum } from './density.mjs';
 const S = globalThis.spine;
+export const MAX_PHYSICAL_HEIGHT=706;
 const slots = {wingL:'b_headwing_1',wingR:'b_headwing_2',body:'body',legs:'f_leg',
   arm:'f_arm',armNear:'b_arm',hair:'b_hair_3',blink:'f_eyelid_closed'};
 const clamp = x => Math.min(1,Math.max(0,x));

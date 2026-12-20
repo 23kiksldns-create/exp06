@@ -47,7 +47,7 @@ async function main() {
   try{
     await waitHealth(baseUrl);
     browser=await bType.launch({headless:true});
-    const screens=args.film?[[1920,1080,1],[425,812,1]]:ENGINE==='webkit'?[[1024,576,1],[425,812,2]]:[[2560,1440,2],[425,812,2]];
+    const screens=args.fps?[[2560,1440,2],[425,812,2],[1920,1080,1]]:args.film?[[1920,1080,1],[425,812,1]]:ENGINE==='webkit'?[[1024,576,1],[425,812,2]]:[[2560,1440,2],[425,812,2]];
     for(const [width,height,dpr] of screens){
       const size={width,height},id=width+'x'+height+'-'+dpr;
       const ctx=await browser.newContext({viewport:size,deviceScaleFactor:dpr,...(args.film?{recordVideo:{dir:'build/record',size}}:{})});
@@ -63,12 +63,38 @@ async function main() {
       await page.addInitScript(({sizes,immediate})=>{
         window.sizes=sizes;
         window.trace=[];window.metrics={};window.pixels={};window.unknown={};window.pendingCanvas={};
+        let matrices=new Map();
+        const matrix=el=>{
+          if(!el)return new DOMMatrix();
+          if(matrices.has(el))return matrices.get(el);
+          const cs=getComputedStyle(el);
+          let m=matrix(el.parentElement);
+          if(cs.rotate&&cs.rotate!=='none'){
+            if(!/^-?[.0-9]+deg$/.test(cs.rotate))unknown['rotation:'+cs.rotate]=el.id||el.className;
+            else m=m.rotate(parseFloat(cs.rotate));
+          }
+          if(cs.scale&&cs.scale!=='none'){
+            const [sx,sy=sx]=cs.scale.split(' ').map(Number);m=m.scale(sx,sy);
+          }
+          if(cs.transform!=='none')m=m.multiply(new DOMMatrix(cs.transform));
+          matrices.set(el,m);return m;
+        };
         const inspectSource=(f,el,b,fit)=>{
           const src=window.sizes[f];
           if(!src){unknown[f]=el.id||el.className||el.tagName;return;}
-          const [w,h]=src,sx=w/b.width,sy=h/b.height;
-          const den=fit==='contain'?Math.max(sx,sy):fit.includes('84%')?sx/.84:Math.min(sx,sy);
-          record(f,den/devicePixelRatio);
+          const [w,h]=src,cs=getComputedStyle(el);
+          const width=parseFloat(cs.width)||el.offsetWidth,height=parseFloat(cs.height)||el.offsetHeight;
+          if(!width||!height){unknown[f]='no intrinsic layout';return;}
+          let x=width/w,y=height/h;
+          if(fit==='contain')x=y=Math.min(x,y);
+          else if(fit==='cover')x=y=Math.max(x,y);
+          else if(fit==='auto'||fit==='auto auto')x=y=1;
+          else if(/^[0-9.]+%( auto)?$/.test(fit))x=y=x*parseFloat(fit)/100;
+          else if(fit!=='fill'&&fit!=='100% 100%')unknown[f]='fit '+fit;
+          const {a,b:B,c,d}=matrix(el).scale(x,y);
+          const peak=(Math.hypot(a+d,c-B)+Math.hypot(a-d,B+c))/2;
+          if(!Number.isFinite(peak)){unknown[f]='matrix';return;}
+          if(peak>0)record(f,1/peak/devicePixelRatio);
         };
         const record=(key,n,t)=>{
           const a=window.metrics[key]??={min:Infinity,count:0};
@@ -121,7 +147,8 @@ async function main() {
           trace.push({time,phase,tracks:{...hero?.tracks,character:active?.character??[]},points:{...pixels},
             joints:active?.joints??[],form:active?.form,skeleton:active?.skeleton,actors,
             bounds:bounds&&[bounds.x,bounds.y,bounds.width,bounds.height]});
-          for(const el of document.querySelectorAll('img,canvas,.symbol-attachment,.vimg,.bw-crest,.intro-plaque,#title,#splash,#splashTitle,#btnModes *,#modal *,#overlay *')){
+          matrices.clear();
+          for(const el of document.querySelectorAll('img,canvas,.chestIco,.symbol-attachment,.vimg,.bw-crest,.intro-plaque,#title,#splash,#splashTitle,#btnModes *,#modal *,#overlay *')){
             const style=getComputedStyle(el),b=el.getBoundingClientRect();
             if(!b.width||!b.height||style.visibility==='hidden'||style.opacity==='0')continue;
             const key=el.id||el.className;
@@ -207,7 +234,7 @@ async function main() {
         if(result.worldSamples.some(n=>n<2))result.pass=false;
       }
     }
-    raw.pass=results.length===2&&results.every(r=>r.pass)&&raw.errors.length===0;
+    raw.pass=results.length===screens.length&&results.every(r=>r.pass)&&raw.errors.length===0;
   }catch(e){raw.errors.push(String(e));console.error(e);raw.pass=false;}
   finally{
     writeFileSync(OUT,JSON.stringify(raw,null,2));await browser?.close();srv.kill();

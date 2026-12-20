@@ -35,6 +35,7 @@ case "$TASK" in
   spine_motion|spine_webkit|spine_film|series30|series60)
     build_dist
     python3 qa/ci/candidate.py "$OUT_DIR"
+    if [ "$TASK" = spine_motion ]; then run_step mesh node qa/ci/mesh-sweep.mjs "$OUT_DIR"; fi
     opt=()
     if [[ "$TASK" = series* ]]; then opt=(--fps "${TASK#series}"); fi
     if [ "$TASK" = spine_webkit ]; then opt=(--engine webkit); fi
@@ -49,6 +50,13 @@ for r in x['results']:
 print('errors',x['errors'][:3])
 PYLOG
     fi
+    ;;
+  spine_platform)
+    build_dist
+    python3 qa/ci/candidate.py "$OUT_DIR"
+    run_step platform node code/scripts/qa-v2-platform-stage5.mjs build/spine-restored
+    cp qa/qa-platform-v2.json "$OUT_DIR/platform.json"
+    run_step firstframe node qa/webkit-portrait-head.mjs --dist build/spine-restored --out "$OUT_DIR/head.json" --shot "$OUT_DIR/head.png"
     ;;
   spine_money)
     build_dist

@@ -790,3 +790,14 @@ table.pt th{font-family:var(--font-caps);font-weight:700;font-size:10.5px;text-t
 #heroWrap canvas{display:block}
 #app.portrait #heroWrap{background:none}
 #app.portrait #heroWrap::after{opacity:.35}
+/* Each visible Spine title carries its own crest. The live payout stays unique. */
+#app #overlay :is(.spine-panel,.spine-panel .big,.spine-panel .amt){animation:none}
+#overlay .spine-panel.bw:not(.fs)>:is(.bw-crest,.bw-emblem),
+#overlay .spine-panel.bw:not(.fs)>.bw-content>.big{visibility:hidden}
+#overlay .spine-panel.bw:not(.fs){width:min(65vw,760px,88vh)}
+#app #overlay .stage-label{position:absolute;inset:0;pointer-events:none;isolation:isolate}
+#app #overlay .stage-label .bw-crest{inset:0;background-image:var(--win-emblem-crest,var(--win-emblem,none))}
+#app #overlay .stage-label:is(.t-mega,.t-epic,.t-cap) .bw-crest{background-image:var(--win-emblem-mega)}
+#app #overlay .stage-label .big{top:46%}
+#app #overlay .spine-panel.bw:not(.fs) .amt{top:66%;padding:.08em .3em;border-radius:1em;background:#361130ad}
+#app #overlay.out:has(.intro.spine-panel){animation-duration:.767s}

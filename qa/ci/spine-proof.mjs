@@ -58,3 +58,29 @@ for(const n of names){
 fs.writeFileSync(process.argv[2]+'/bones.json',JSON.stringify(samples));
 fs.writeFileSync(process.argv[2]+'/timelines.json',JSON.stringify(test.rig));
 console.log('Verified',Object.keys(test.rig).length,'rigs, clips',Object.values(test.rig).reduce((n,r)=>n+r.clips.length,0));
+// Character registration diagnostics from the original rig. Never export atlas pixels.
+{
+ const data=new S.SkeletonBinary(new S.AtlasAttachmentLoader(atlas)).readSkeletonData(read('rig/character.skel'));
+ const s=new S.Skeleton(data),st=new S.AnimationState(new S.AnimationStateData(data));
+ st.setAnimation(0,'idle',true);st.update(0);st.apply(s);s.updateWorldTransform(S.Physics.reset);
+ const bindings=[];
+ for(const slot of s.drawOrder.appliedPose){
+  const pose=slot.appliedPose,a=pose.getAttachment();if(!a?.sequence||!slot.bone.active)continue;
+  const region=a instanceof S.RegionAttachment,xy=new Float32Array(region?8:a.worldVerticesLength);
+  if(region)a.computeWorldVertices(slot,a.getOffsets(pose),xy,0,2);
+  else a.computeWorldVertices(s,slot,0,xy.length,xy,0,2);
+  const x=xy.filter((_,i)=>!(i%2)),y=xy.filter((_,i)=>i%2);
+  const area=(i,j,k)=>Math.abs((x[i]-x[k])*(y[j]-y[k])-(x[j]-x[k])*(y[i]-y[k]))*.5;
+  const triangles=region?[0,1,2,2,3,0]:[...a.triangles];
+  let total=0;for(let i=0;i<triangles.length;i+=3)total+=area(...triangles.slice(i,i+3));
+  const coverage=total/((Math.max(...x)-Math.min(...x))*(Math.max(...y)-Math.min(...y)));
+  const bones=new Set();
+  if(a.bones)for(let i=0;i<a.bones.length;){let count=a.bones[i++];while(count-->0)bones.add(s.bones[a.bones[i++]].data.name);}
+  const row={slot:slot.data.name,attachment:a.name,index:slot.data.index,bone:slot.bone.data.name,
+    kind:region?'Region':'Mesh',coverage,xy:[...xy],weights:hash(JSON.stringify([a.bones,a.vertices])),influences:[...bones],
+    triangles,uv:region?[0,1,0,0,1,0,1,1]:[...a.regionUVs]};
+  bindings.push(row);
+  if(/^character_(body|head|dress|[bf]_(arm|hand|forearm|hair_3|leg|headwing_\d))$/.test(row.slot))console.log('NATIVE',row.slot,row.kind,x.length,coverage.toFixed(3),row.influences.join(','));
+ }
+ fs.writeFileSync(process.argv[2]+'/native-bindings.json',JSON.stringify(bindings));
+}

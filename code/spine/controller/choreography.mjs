@@ -44,6 +44,12 @@ export function attachChoreography({views,onEvent=()=>{},onImpact=()=>{},onMulti
     playShake(){active();scene.playShake();},
     playPush(){active();scene.playPush();},
     playSkip(){active();scene.playSkip();},
+    resetChests(){
+      active();
+      for(const call of chests.openImpacts)call.kill();
+      chests.openImpacts=[];chests.lit.clear();chests.activated.clear();chests.tier=null;
+      for(let index=5;index<=39;index++)views.reelhouse.state.clearTrack(index);
+    },
     setTier(tier){active();if(!ORIGINAL_TIERS.includes(tier))throw new RangeError('INVALID_TIER');if(chests.activeTier!==tier&&chests.lit.size)throw new Error('TIER_CHANGE_REQUIRES_RESET');chests.setTier(tier);},
     activateKey(reel,row,options={}){active();reelOK(reel);if(!Number.isInteger(row)||row<0||row>4)throw new RangeError('INVALID_ROW');chests.activateKey(reel,row,options);},
     openChest(reel,multiplier){active();reelOK(reel);if(!Number.isFinite(multiplier)||multiplier<=0)throw new RangeError('INVALID_MULTIPLIER');chests.openChest(reel,multiplier);},

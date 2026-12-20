@@ -301,7 +301,8 @@ export class Hud {
       if (win) $('app')?.classList.remove('takeover');
       if (o.style) { o.style.backgroundImage = ''; o.style.backgroundColor = ''; o.style.removeProperty?.('--win-exit-alpha'); o.style.removeProperty?.('--win-spd'); }
     };
-    const ms = !clock || clock.skip ? 0 : (win && !clock.reduced ? WIN_OUT_MS + 20 : OV_OUT_MS) / (win ? this.ovSpeed : clock.speed || 1);
+    const leavingIntro=this.spine?.screen?.tier==='bonus';
+    const ms = !clock || clock.skip ? 0 : (leavingIntro ? 787 : win && !clock.reduced ? WIN_OUT_MS + 20 : OV_OUT_MS) / (win ? this.ovSpeed : clock.speed || 1);
     if (!ms || o.hidden) { onClose?.(); end(); return; }
     // Read computed style BEFORE onClose mutates overlay text/classes so zero forced style recalc occurs!
     // Preserve the closing dim under a starting cloud wipe. An early win dismissal
@@ -330,7 +331,12 @@ export class Hud {
       const key = (e) => { if (e.key === ' ' || e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); done(); } };
       o.onclick = done; document.addEventListener('keydown', key);
       unsubscribe = clock.onInterrupt?.(done);
-      tm = setTimeout(done, clock.skip ? 0 : clock.d(autoMs));
+      const active=win&&this.spine?.screen;
+      if(active&&!active.total&&!clock.reduced&&!clock.skip){
+        // The compound title ends with the original track, even when the
+        // renderer falls behind wall time. Click and Skip always interrupt.
+        active.done=done;
+      }else tm=setTimeout(done,clock.skip?0:clock.d(autoMs));
     });
   }
   // Bonus intro (RUN-06, live-original parity): title, the five open chests, free drops, the chest rule and
@@ -351,7 +357,14 @@ export class Hud {
   }
   // Win takeover: big (20x) / super (50x, the V28.1 SUPER WIN) / mega (100x) / epic (500x) / max-win tiers and
   // the bonus TOTAL WIN (any size). Pre-measures font size once for the final string so 0 reflows happen per rAF!
-  bigWin(wire, capped, clock, onTick, { total = false } = {}) {
+  async bigWin(wire, capped, clock, onTick, { total = false } = {}) {
+    // Paid free drops can be the only source of Epic and Max. Play the tier
+    // and then hold the same amount on Total. Settlement still happens once.
+    const celebration=total&&this.spine&&(wire>=2000||capped);
+    if(celebration)await this.showPrize(wire,capped,clock,onTick,false,false);
+    return this.showPrize(wire,capped,clock,onTick,total,celebration);
+  }
+  showPrize(wire,capped,clock,onTick,total,freeze) {
     const x = wire / 100;
     const tier = capped ? 'cap' : x >= 500 ? 'epic' : x >= 100 ? 'mega' : x >= 50 ? 'super' : x >= 20 ? 'big' : 'total';
     const title = { cap: 'maxWin', epic: 'epicWin', mega: 'megaWin', super: 'superWin', big: 'bigWin', total: 'totalWin' }[tier];
@@ -368,20 +381,22 @@ export class Hud {
     };
     // Finish counting before the hold ends. Clicking/Enter/skip cancels the RAF and
     // freezes the exact payout during the exit; the takeover stays until fade end.
-    const autoMs = total ? WIN_IN_MS + WIN_HOLD_MS : 3600;
-    this.spine?.award(tier,total);
+    const titles=Object.fromEntries(Object.entries(title).map(([k,key])=>[k,this.t(key)]));
+    const duration=this.spine?.award(tier,total,titles);
+    const autoMs=total?WIN_IN_MS+WIN_HOLD_MS:duration||3600;
     const p = this._overlay(`<div class="bw t-${tier}${total ? ' fs' : ''}"><div class="bw-crest" aria-hidden="true"></div><div class="bw-emblem" aria-hidden="true"></div><div class="bw-content">${kick}<div class="big">${esc(this.t(title))}</div><div class="amt" id="bwAmt">${esc(finalStr)}</div><div class="sub">${esc(this.t('tapContinue'))}</div></div></div>`, clock, autoMs, { win: true, onClose: () => { this.spine?.stopAward(); finishCount(); } });
     el = $('bwAmt');
-    if (clock.reduced) { if (el) fitText(el); finishCount(); return p; }
+    if (clock.reduced||freeze) { if (el) fitText(el); finishCount(); return p; }
     if (el) el.textContent = this.fmtAnimWire(0);
     let fitted = false;
-    const dur = clock.d(tier === 'total' ? WIN_IN_MS : 1600), t0 = performance.now();
+    const dur = clock.d(total ? WIN_IN_MS : Math.max(900,autoMs-350)), t0 = performance.now();
     const step = (now) => {
       raf = null;
       if (closed || !el?.isConnected) return;
       if (clock.skip || clock.reduced) { finishCount(); return; }
       if (!fitted) { fitted = true; el.textContent = finalStr; fitText(el); }
-      const k = dur ? Math.min(1, Math.max(0, (now - t0) / dur)) : 1, e = 1 - Math.pow(1 - k, 3);
+      const elapsed=!total&&this.spine?.screen ? this.spine.views.screens.state.tracks[0].trackTime*1000/clock.speed : now-t0;
+      const k = dur ? Math.min(1, Math.max(0, elapsed / dur)) : 1, e = 1 - Math.pow(1 - k, 3);
       if (k >= 1) { finishCount(); return; }
       el.textContent = this.fmtAnimWire(Math.floor(wire * e));
       const tick = Math.floor((now - t0) / 95);

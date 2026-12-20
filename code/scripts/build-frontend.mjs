@@ -48,7 +48,7 @@ export function buildFrontend({ skin, assetsDir, mathDir, profileDir, out, studi
     writeFileSync(join(out, dst), s);
   };
   for (const f of ['launch.js', 'rgs.js', 'lifecycle.js', 'money.js', 'locales-17.js', 'jurisdiction.js']) copy('src/runtime/' + f, 'lib/runtime/' + f); // mock.js intentionally excluded
-  for (const f of ['skin.js', 'spine.js', 'spine-mesh.js', 'density.mjs', 'audio.js', 'board.js', 'fx.js', 'player.js', 'hud.js']) copy('src/presentation/' + f, 'lib/presentation/' + f);
+  for (const f of ['skin.js', 'character-track.js', 'spine.js', 'spine-mesh.js', 'density.mjs', 'audio.js', 'board.js', 'fx.js', 'player.js', 'hud.js']) copy('src/presentation/' + f, 'lib/presentation/' + f);
   for(const dir of ['controller','rig']){
     mkdirSync(join(out,'lib/spine',dir),{recursive:true});
     for(const f of readdirSync(join(ROOT,'spine',dir)))copyFileSync(join(ROOT,'spine',dir,f),join(out,'lib/spine',dir,f));

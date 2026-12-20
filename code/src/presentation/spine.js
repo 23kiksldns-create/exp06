@@ -1,5 +1,6 @@
+import {reactToWin} from './character-track.js';
 import {attachChoreography} from '../spine/controller/choreography.mjs';
-import {bind,Stage} from './spine-mesh.js';
+import {bind,Stage,MAX_PHYSICAL_HEIGHT} from './spine-mesh.js';
 const S=globalThis.spine;
 const $=id=>document.getElementById(id);
 const names=['character','backgrounds','reelhouse','symbols','anticipation','transition','screens'];
@@ -54,7 +55,48 @@ function extent(v,index){
   else a.computeWorldVertices(v.skeleton,slot,0,xy.length,xy,0,2);
   let l=Infinity,t=l,b=-l,h=b;
   for(let i=0;i<xy.length;i+=2){l=Math.min(l,xy[i]);h=Math.max(h,xy[i]);t=Math.min(t,xy[i+1]);b=Math.max(b,xy[i+1]);}
-  return {x:(l+h)/2,y:(t+b)/2,w:h-l,h:b-t,alpha:p.color.a*a.color.a};
+  const m=slot.bone.appliedPose;
+  return {x:(l+h)/2,y:(t+b)/2,w:h-l,h:b-t,alpha:p.color.a*a.color.a,
+    axes:[m.a,-m.c,-m.b,m.d]};
+}
+// Screen-space change of basis from the symbol's static attachment.
+// Use both local axes, including rotation, shear and nonuniform scales.
+function relativeAxes(box,ref){
+  const [a,b,c,d]=box.axes,[A,B,C,D]=ref.axes,k=A*D-B*C;
+  if(!k)throw Error('singular symbol bind pose');
+  return [(a*D-c*B)/k,(b*D-d*B)/k,(c*A-a*C)/k,(d*A-b*C)/k];
+}
+const labels=new Map([[12,'big'],[75,'super'],[144,'mega'],[216,'epic'],[254,'cap'],[415,'total'],[479,'bonus']]);
+function paintLabels(scene,w,panel){
+  const used=[];
+  // Separate DOM art per source slot. Two titles may coexist during a mix.
+  const entrance=scene.total||scene.tier==='bonus';
+  if(!scene.layers){
+    scene.layers=new Map();
+    panel.classList.add('spine-panel');
+    if(!entrance){
+      for(const [slot,tier] of labels){
+        if(slot>=415)continue;
+        const el=document.createElement('div');el.className='stage-label t-'+tier;
+        el.setAttribute('aria-hidden','true');
+        const crest=document.createElement('div');crest.className='bw-crest';
+        const title=document.createElement('div');title.className='big';title.textContent=scene.titles[tier];
+        el.append(crest,title);panel.prepend(el);scene.layers.set(slot,el);
+      }
+    }else scene.layers.set(scene.total?415:479,panel);
+  }
+  for(const [slot,el] of scene.layers){
+    const box=extent(w,slot);
+    if(!box){el.style.opacity='0';continue;}
+    const target=slot===479?2850:slot===415?3200:3840;
+    const scale=box.w/target,[a,b,c,d]=box.axes,norm=Math.hypot(a,b);
+    if(!norm||!scale){el.style.opacity='0';continue;}
+    const m=[a,b,c,d].map(n=>n*scale/norm);
+    el.style.transform='translate('+box.x/target*80+'%,'+((entrance?50:1100)-box.y)/target*70+'%) matrix('+m.join(',')+',0,0)';
+    el.style.opacity=box.alpha;
+    used.push({slot,tier:labels.get(slot),scale,m,alpha:box.alpha,center:[box.x,box.y]});
+  }
+  globalThis.__spineLabels?.(w.state.tracks[0].animation.name,w.state.tracks[0].trackTime,used);
 }
 const symbolNames=['l4','l3','l2','l1','h4','h3','h2','h1','bonus'];
 const symbolSlots=[7,13,19,25,36,45,62,83,100];
@@ -90,7 +132,8 @@ export class SpineScene {
     if(!this.controls)return;
     this.note(pose);
     if(['bigWin','megaWin','smallWin','bonus','arrive'].includes(pose)){
-      this.controls.playCharacterWin({fullClip:pose!=='smallWin',source:pose});
+      const reaction=reactToWin(this.views.character,this.controls,pose);
+      if(reaction.continued)this.note('continue-win/'+pose);
       if(pose==='bigWin'||pose==='megaWin')this.controls.playShake();
     }else if(pose==='loss'||pose==='idle')this.idle();
   }
@@ -136,17 +179,22 @@ export class SpineScene {
     this.cells.set(cell.el.firstElementChild,{v,base,action});
     this.note(clip);
   }
-  award(tier,total=false){
+  award(tier,total=false,titles={}){
     const v=this.views.screens;
     const name=total?'total_win_start':tier==='bonus'?'bonus_intro':tier==='cap'?'maxwin':tier+'win';
     v.play(name);
     if(total)v.state.addAnimation(0,'total_win_idle',true,0);
-    this.screen={total,tier};this.note(name);
+    this.screen={total,tier,titles};this.note(name);
+    return v.state.tracks[0].animation.duration*1000;
   }
   stopAward(){
-    if(this.screen?.total)this.views.screens.play('total_win_end');
-    else if(this.screen?.tier==='bonus')this.views.screens.play('bonus_outro');
-    this.screen=null;
+    if(!this.screen)return;
+    const clip=this.screen.total?'total_win_end':this.screen.tier==='bonus'?'bonus_outro':null;
+    if(clip&&!this.clock.skip){
+      this.views.screens.play(clip);
+      this.screen.exiting=true;
+      this.note(clip);
+    }else this.screen=null;
   }
   cleanEffects(){for(const el of this.fx)el.hidden=true;}
   info(){
@@ -176,7 +224,7 @@ export class SpineScene {
     this.controls.advanceClock(dt);c.step(dt,this.controls);
     if(!this.stage)this.stage=new Stage(this.canvas);
     this.stage.clear(Math.ceil(this.w),Math.ceil(this.h));
-    const height=Math.min(this.h*.93,this.w*1.25,792/devicePixelRatio);
+    const height=Math.min(this.h*.93,this.w*1.25,MAX_PHYSICAL_HEIGHT/devicePixelRatio);
     const report=globalThis.__spineMeasure;
     globalThis.__spinePose?.(c,this.form,'main');
     this.stage.draw(c.skeleton,c[this.form],images,this.w/2,this.h/2,height,report);
@@ -187,8 +235,9 @@ export class SpineScene {
       v.step(dt);
       const box=extent(v,base.slot),ref=base.box;
       if(box&&ref.w&&ref.h){
-        const scale=Math.min(1.13,Math.max(.15,(box.w/ref.w+box.h/ref.h)/2));
-        el.style.transform='translate('+100*(box.x-ref.x)/ref.w+'%,'+100*(ref.y-box.y)/ref.h+'%) scale('+scale+')';
+        const m=relativeAxes(box,ref);
+        el.style.transform='translate('+100*(box.x-ref.x)/ref.w+'%,'+100*(ref.y-box.y)/ref.h+'%) matrix('+m.join(',')+',0,0)';
+        globalThis.__spineSymbol?.(v.state.tracks[0].animation.name,base.slot,m,box.alpha);
         el.style.opacity=box.alpha;
       }
       if(action!=='static'&&v.state.tracks[0].animation.name.endsWith('_static')){
@@ -220,8 +269,8 @@ export class SpineScene {
   resetVaults(rule,vaults){
     if(!this.controls)return;
     this.chests=vaults.map(v=>v.img);
-    const {reelhouse:r}=this.views;
-    for(let i=5;i<=39;i++)if(r.state.tracks[i])r.state.setEmptyAnimation(i,0);
+    this.controls.resetChests();
+    this.controls.setTier(rule==='MID3'?'epic':'bonus');
     this.rule=rule;
   }
   effect(k,kind,parent,box,css){
@@ -255,13 +304,10 @@ export class SpineScene {
     if(this.screen){
       w.step(dt);
       const panel=$('overlay').querySelector('.intro,.bw');
-      const slot=this.screen.total?415:({bonus:479,big:12,super:75,mega:144,epic:216,cap:254})[this.screen.tier];
-      const box=extent(w,slot);
-      if(panel&&box){
-        const target=slot===479?2850:slot===415?3200:3840;
-        panel.style.scale=String(Math.min(1.09,box.w/target));
-        panel.style.translate=box.x/target*80+'% '+((slot===415||slot===479?50:1100)-box.y)/target*70+'%';
-        panel.style.opacity=box.alpha;
+      if(panel)paintLabels(this.screen,w,panel);
+      if(w.state.tracks[0].trackTime>=w.state.tracks[0].animation.duration){
+        if(this.screen.exiting)this.screen=null;
+        else this.screen.done?.();
       }
       for(const slot of w.skeleton.drawOrder.appliedPose){
         if(!/spark|flare|radial/.test(slot.data.name))continue;
@@ -311,7 +357,7 @@ export class SplashScene{
     this.t+=Math.max(0,dt);
     c.step(dt);d.step(dt);r.step(dt);
     const w=innerWidth,h=innerHeight,mobile=h>w;
-    const size=Math.min(h*.78,w*.63,792/devicePixelRatio);
+    const size=Math.min(h*.78,w*.63,MAX_PHYSICAL_HEIGHT/devicePixelRatio);
     const spread=mobile?.235:.225;
     this.stage.clear(w,h);
     for(const [v,key,side] of [[c,'angel',-1],[d,'devil',1]]){

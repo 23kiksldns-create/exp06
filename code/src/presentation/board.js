@@ -157,7 +157,11 @@ export class Board {
   setMasks(masks) {
     masks.forEach((m, c) => {
       const v = this.vaults[c]; if (!v) return;
-      v.pips.forEach((p, r) => p.classList.toggle('lit', !!(m & (1 << r))));
+      v.pips.forEach((p,r)=>{
+        const lit=!!(m & (1<<r));
+        if(lit&&!p.classList.contains('lit'))this.spine?.controls?.activateKey(c,r,{silent:this.clock.skip});
+        p.classList.toggle('lit',lit);
+      });
       const ready = this.rule === 'MID3' ? (m & 14) === 14 : m === 31;
       if (ready && !v.el.classList.contains('ready')) { v.el.classList.add('ready'); this.fx && this.fx.sfx('key'); this.fx && this.fx.burst(v.el, 10); }
     });

@@ -32,12 +32,12 @@ a.save(sys.argv[1]+'.webp',quality=int(sys.argv[4]),method=4)`,out+'/'+name,Stri
     await draw(name,svg,5480,3082,84);await draw(name+'_hd',svg,3200,1800,84);
   }
   await draw('frame',makeFrameSvg(),2480,2986);
-  for(const [name,fn] of Object.entries(SYMBOL_SVGS))await draw(name,fn(),512,512);
+  for(const [name,fn] of Object.entries(SYMBOL_SVGS))await draw(name,fn(),768,768);
   await draw('chest_closed',makeChestClosedSvg(),640,492);
   await draw('chest_open',makeChestOpenSvg(),600,640);
   await draw('logo_crest',crest('logo'),1520,764);
-  await draw('bonus_plaque_crest',crest('bonus'),2048,1205);
-  await draw('win_emblem_crest',crest('big'),2048,1290);
-  await draw('win_emblem_mega',crest('mega'),2048,1290);
+  await draw('bonus_plaque_crest',crest('bonus'),4096,2410);
+  await draw('win_emblem_crest',crest('big'),2688,1693);
+  await draw('win_emblem_mega',crest('mega'),2688,1693);
   writeFileSync(out+'/vectors.json',JSON.stringify(sources));
 }finally{await browser.close();}

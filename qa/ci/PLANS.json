@@ -1,6 +1,9 @@
 {
   "schema": "exp06.ci-plans.v1",
   "plans": {
+    "spine_bind": {"tasks":["spine_probe","spine_motion","series30","spine_money"]},
+    "spine_candidate": {"tasks":["smoke","spine_motion","spine_webkit","spine_film","series30","series60","spine_money","spine_package"]},
+    "spine_support":{"tasks":["spine_money","spine_package","spine_platform"]},
     "spine_fix": {"tasks":["spine_webkit","spine_motion","series30","series60","smoke","spine_film"]},
     "spine_series": {"tasks":["series30","series60","spine_film","spine_money","spine_package"]},
     "spine_native": {"tasks":["spine_webkit","spine_motion","smoke"]},

@@ -160,6 +160,7 @@ jobs:
           mkdir -p .base
           gh release download "$BASE_SNAPSHOT" --repo "$GITHUB_REPOSITORY" --pattern '*.tar.zst' --dir .base
           tar --zstd -xf .base/*.tar.zst artifacts/math/fast-mobile-premium assets/owner-final/heroine-h09
+          if [ "${{ matrix.task }}" = spine_platform ]; then tar --zstd -xf .base/*.tar.zst assets/owner-final/covers; fi
 
       - name: Setup Node 22
         uses: actions/setup-node@v4
@@ -332,6 +333,7 @@ jobs:
           mkdir -p .base
           gh release download "$BASE_SNAPSHOT" --repo "$GITHUB_REPOSITORY" --pattern '*.tar.zst' --dir .base
           tar --zstd -xf .base/*.tar.zst artifacts/math/fast-mobile-premium assets/owner-final/heroine-h09
+          if [ "${{ matrix.task }}" = spine_platform ]; then tar --zstd -xf .base/*.tar.zst assets/owner-final/covers; fi
 
       - name: Download parallel task artifacts
         uses: actions/download-artifact@v4
